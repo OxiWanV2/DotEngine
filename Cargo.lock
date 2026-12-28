@@ -455,6 +455,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dot-physics"
+version = "0.1.0-ea.1"
+dependencies = [
+ "dot-core",
+ "dot-format",
+ "glam",
+]
+
+[[package]]
 name = "dot-render"
 version = "0.1.0-ea.1"
 dependencies = [

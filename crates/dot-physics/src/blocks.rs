@@ -1,0 +1,269 @@
+use std::collections::HashMap;
+
+use dot_core::rng::hash;
+use dot_format::{Grid, Model};
+use glam::{IVec3, Vec3};
+
+use crate::probe::{Contact, Probe};
+use crate::tree::{Aabb, Ray};
+
+/// Côté d'un paquet de cases.
+const SIDE: i32 = 8;
+const FACES: [IVec3; 6] = [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z];
+
+/// Cases pleines d'un monde en grille, modifiables à tout moment.
+#[derive(Clone, Debug)]
+pub struct Blocks {
+    origin: Vec3,
+    cell: f32,
+    chunks: HashMap<IVec3, [u64; 8], Mixer>,
+    low: IVec3,
+    high: IVec3,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Mixer;
+
+#[derive(Debug, Default)]
+struct Mix(u32);
+
+impl std::hash::BuildHasher for Mixer {
+    type Hasher = Mix;
+
+    fn build_hasher(&self) -> Mix {
+        Mix::default()
+    }
+}
+
+impl std::hash::Hasher for Mix {
+    fn finish(&self) -> u64 {
+        u64::from(self.0) << 32 | u64::from(self.0)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|byte| self.write_i32(i32::from(*byte)));
+    }
+
+    fn write_i32(&mut self, value: i32) {
+        self.0 = hash(self.0 ^ value as u32);
+    }
+}
+
+fn split(cell: IVec3) -> (IVec3, usize, u32) {
+    let inside = cell.rem_euclid(IVec3::splat(SIDE));
+    (cell.div_euclid(IVec3::splat(SIDE)), inside.z as usize, (inside.x + inside.y * SIDE) as u32)
+}
+
+impl Blocks {
+    pub fn new(grid: Grid) -> Self {
+        Self {
+            origin: grid.origin.into(),
+            cell: grid.cell,
+            chunks: HashMap::default(),
+            low: IVec3::MAX,
+            high: IVec3::MIN,
+        }
+    }
+
+    /// Cases occupées par les points d'un modèle posé sur une grille.
+    pub fn of(model: &Model, grid: Grid) -> Self {
+        let mut blocks = Self::new(grid);
+        for dot in &model.dots {
+            if model.materials[usize::from(dot.material)].solid {
+                blocks.set(blocks.cell_of(dot.position.into()), true);
+            }
+        }
+        blocks
+    }
+
+    pub fn cell_of(&self, point: Vec3) -> IVec3 {
+        let cell = ((point - self.origin) / self.cell).floor();
+        cell.clamp(Vec3::splat(-1.0e9), Vec3::splat(1.0e9)).as_ivec3()
+    }
+
+    pub fn centre_of(&self, cell: IVec3) -> Vec3 {
+        self.origin + (cell.as_vec3() + 0.5) * self.cell
+    }
+
+    pub fn is_filled(&self, cell: IVec3) -> bool {
+        let (chunk, layer, bit) = split(cell);
+        self.chunks.get(&chunk).is_some_and(|bits| bits[layer] >> bit & 1 == 1)
+    }
+
+    pub fn set(&mut self, cell: IVec3, filled: bool) {
+        let (chunk, layer, bit) = split(cell);
+        if filled {
+            self.chunks.entry(chunk).or_default()[layer] |= 1 << bit;
+            self.low = self.low.min(cell);
+            self.high = self.high.max(cell);
+        } else if let Some(bits) = self.chunks.get_mut(&chunk) {
+            bits[layer] &= !(1 << bit);
+            if bits.iter().all(|layer| *layer == 0) {
+                self.chunks.remove(&chunk);
+            }
+        }
+    }
+
+    pub(crate) fn bounds(&self) -> Option<Aabb> {
+        let edge = |cell: IVec3| self.origin + cell.as_vec3() * self.cell;
+        (!self.chunks.is_empty())
+            .then(|| Aabb { low: edge(self.low), high: edge(self.high + IVec3::ONE) })
+    }
+
+    pub(crate) fn touch(&self, probe: &Probe, margin: f32, visit: &mut dyn FnMut(Contact)) {
+        let Some(bounds) = self.bounds() else {
+            return;
+        };
+        let area = probe.bounds(margin);
+        if !bounds.overlaps(&area) {
+            return;
+        }
+        let low = self.cell_of(area.low).max(self.low);
+        let high = self.cell_of(area.high).min(self.high);
+        for z in low.z..=high.z {
+            for y in low.y..=high.y {
+                for x in low.x..=high.x {
+                    let cell = IVec3::new(x, y, z);
+                    if self.is_filled(cell)
+                        && let Some(contact) = self.touch_cell(cell, probe)
+                        && contact.depth > -margin
+                    {
+                        visit(contact);
+                    }
+                }
+            }
+        }
+    }
+
+    fn touch_cell(&self, cell: IVec3, probe: &Probe) -> Option<Contact> {
+        let centre = self.centre_of(cell);
+        let half = self.cell * 0.5;
+        let block = Aabb::around(centre, Vec3::splat(half));
+        let nearest = |point: Vec3| point.clamp(block.low, block.high);
+        let (on_axis, on_block) = probe.approach(centre, nearest);
+        if on_axis != on_block {
+            return probe.against(on_axis, on_block);
+        }
+        // Axe dans la case : on en sort par la face libre la plus proche.
+        let inside = on_axis - centre;
+        FACES
+            .into_iter()
+            .filter(|face| !self.is_filled(cell + face))
+            .map(|face| (half - inside.dot(face.as_vec3()), face.as_vec3()))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(gap, normal)| Contact {
+                point: on_axis + normal * gap,
+                normal,
+                depth: probe.radius + gap,
+            })
+    }
+
+    /// Première case pleine sur le chemin d'un rayon, avec la face touchée.
+    pub fn first_along(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        reach: f32,
+    ) -> Option<(IVec3, IVec3, f32)> {
+        let ray = Ray::new(origin, direction);
+        let start = self.bounds()?.entry(&ray).filter(|start| *start <= reach)?;
+        let mut cell = self.cell_of(origin + direction * start).clamp(self.low, self.high);
+        let step =
+            IVec3::from_array(direction.to_array().map(|value| if value < 0.0 { -1 } else { 1 }));
+        let ahead = step.max(IVec3::ZERO);
+        let edge = |cell: IVec3| self.origin + (cell + ahead).as_vec3() * self.cell;
+        let mut distance = start;
+        let mut face = {
+            // Face de la boîte englobante par laquelle le rayon est entré.
+            let entry = (edge(cell - step) - origin) * ray.inverse;
+            let axis = entry.max_position();
+            -IVec3::AXES[axis] * step[axis]
+        };
+        while distance <= reach {
+            if self.is_filled(cell) {
+                return Some((cell, face, distance));
+            }
+            let exits = (edge(cell) - origin) * ray.inverse;
+            let axis = exits.min_position();
+            cell[axis] += step[axis];
+            if cell[axis] < self.low[axis] || cell[axis] > self.high[axis] {
+                return None;
+            }
+            distance = exits[axis].max(distance);
+            face = -IVec3::AXES[axis] * step[axis];
+        }
+        None
+    }
+
+    pub(crate) fn cast(&self, ray: &Ray, reach: f32) -> Option<(f32, Vec3)> {
+        self.first_along(ray.origin, ray.direction, reach)
+            .map(|(_, face, distance)| (distance, face.as_vec3()))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use dot_core::rng::Rng;
+    use dot_format::Grid;
+    use glam::{IVec3, Vec3};
+
+    use super::Blocks;
+    use crate::probe::Probe;
+    use crate::tree::{Aabb, Ray};
+
+    fn blocks(cells: impl IntoIterator<Item = IVec3>) -> Blocks {
+        let mut blocks = Blocks::new(Grid { origin: [0.5, 0.0, -0.25], cell: 0.5 });
+        cells.into_iter().for_each(|cell| blocks.set(cell, true));
+        blocks
+    }
+
+    #[test]
+    fn les_cases_se_remplissent_et_se_vident() {
+        let cells = [IVec3::ZERO, IVec3::new(-1, -9, 200), IVec3::new(7, 8, -8)];
+        let mut blocks = blocks(cells);
+        assert!(cells.iter().all(|cell| blocks.is_filled(*cell)));
+        assert!(!blocks.is_filled(IVec3::X));
+        assert_eq!(blocks.cell_of(blocks.centre_of(cells[1])), cells[1]);
+        cells.iter().for_each(|cell| blocks.set(*cell, false));
+        assert!(blocks.chunks.is_empty() && blocks.bounds().is_none());
+    }
+
+    #[test]
+    fn un_rayon_trouve_la_meme_case_qu_une_recherche_complete() {
+        let mut rng = Rng::new(4);
+        let mut pick = || (rng.unit() * 12.0) as i32;
+        let cells: Vec<IVec3> =
+            (0..150).map(|_| IVec3::new(pick(), pick(), pick()) - IVec3::splat(6)).collect();
+        let blocks = blocks(cells.iter().copied());
+        let mut hits = 0;
+        for _ in 0..3000 {
+            let ray = Ray::new(rng.direction() * 8.0, rng.direction());
+            let entry =
+                |cell: &IVec3| Aabb::around(blocks.centre_of(*cell), Vec3::splat(0.25)).entry(&ray);
+            let expected = cells.iter().filter_map(entry).fold(f32::INFINITY, f32::min);
+            match blocks.first_along(ray.origin, ray.direction, 30.0) {
+                Some((cell, face, distance)) => {
+                    hits += 1;
+                    assert!((distance - expected).abs() < 1.0e-3, "{distance} et {expected}");
+                    assert!(face.as_vec3().dot(ray.direction) < 0.0);
+                    assert!(!blocks.is_filled(cell + face) || distance == 0.0);
+                }
+                None => assert!(expected.is_infinite(), "{expected}"),
+            }
+        }
+        assert!(hits > 100, "{hits}");
+    }
+
+    #[test]
+    fn on_sort_d_un_mur_par_sa_face_libre() {
+        let wall = (0..10).flat_map(|y| (0..10).map(move |z| IVec3::new(0, y, z)));
+        let blocks = blocks(wall);
+        let centre = blocks.centre_of(IVec3::new(0, 5, 5)) + Vec3::new(0.1, 0.2, 0.0);
+        let mut found = Vec::new();
+        blocks.touch(&Probe::ball(centre, 0.1), 0.0, &mut |contact| found.push(contact));
+        let deepest = found.iter().max_by(|a, b| a.depth.total_cmp(&b.depth)).unwrap();
+        assert_eq!(deepest.normal, Vec3::X);
+        assert!((deepest.depth - 0.25).abs() < 1.0e-5);
+    }
+}

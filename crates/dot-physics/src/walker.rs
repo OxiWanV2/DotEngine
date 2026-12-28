@@ -1,0 +1,273 @@
+use glam::{DVec3, Vec3};
+
+use crate::probe::Probe;
+use crate::space::{ColliderId, Filter, Space, Touch};
+
+/// Enfoncement ignoré, en part du rayon : le corriger ferait trembler un corps posé.
+const SKIN: f32 = 1.0e-3;
+const CORRECTIONS: u32 = 8;
+/// Temps pendant lequel on peut encore sauter après avoir quitté le sol, en secondes.
+const GRACE: f32 = 0.1;
+/// Part verticale minimale d'un contact d'arête qui porte, en marchant puis en retombant.
+const ROLLING: f32 = 0.05;
+const LANDING: f32 = 0.5;
+
+/// Ce qui porte un personnage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Support {
+    pub collider: ColliderId,
+    pub owner: u64,
+    pub normal: Vec3,
+}
+
+/// Personnage debout : il marche, saute, glisse le long des murs, franchit les marches et suit ce
+/// qui le porte.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Walker {
+    /// Point au sol, entre les pieds.
+    pub position: DVec3,
+    pub velocity: Vec3,
+    pub radius: f32,
+    pub height: f32,
+    /// Hauteur de la plus haute marche franchie sans sauter.
+    pub stair: f32,
+    /// Pente la plus raide où l'on tient debout, en degrés.
+    pub slope: f32,
+    /// Chute, plus forte que la pesanteur réelle pour des sauts qui répondent bien.
+    pub gravity: f32,
+    /// Accélération au sol et en l'air.
+    pub grip: f32,
+    pub steering: f32,
+    pub filter: Filter,
+    support: Option<Support>,
+    /// Temps passé en l'air.
+    aloft: f32,
+}
+
+impl Default for Walker {
+    fn default() -> Self {
+        Self {
+            position: DVec3::ZERO,
+            velocity: Vec3::ZERO,
+            radius: 0.3,
+            height: 1.75,
+            stair: 0.35,
+            slope: 50.0,
+            gravity: 20.0,
+            grip: 60.0,
+            steering: 20.0,
+            filter: Filter::default(),
+            support: None,
+            aloft: 0.0,
+        }
+    }
+}
+
+impl Walker {
+    pub fn at(position: DVec3) -> Self {
+        Self { position, ..Self::default() }
+    }
+
+    pub fn support(&self) -> Option<Support> {
+        self.support
+    }
+
+    pub fn is_grounded(&self) -> bool {
+        self.support.is_some()
+    }
+
+    /// Saute jusqu'à la hauteur donnée. Rend faux si les pieds ne touchent rien.
+    pub fn jump(&mut self, height: f32) -> bool {
+        let can_jump = self.support.is_some() || (self.aloft < GRACE && self.velocity.y <= 0.0);
+        if can_jump {
+            self.velocity.y = (2.0 * self.gravity * height).sqrt();
+            self.support = None;
+            self.aloft = GRACE;
+        }
+        can_jump
+    }
+
+    /// Avance d'un pas. Seule la partie horizontale de la vitesse voulue est suivie.
+    pub fn step(&mut self, space: &Space, wish: Vec3, delta: f32) {
+        if let Some(support) = self.support {
+            self.position += space.carry(support.collider, self.position).as_dvec3();
+        }
+        let wish = Vec3::new(wish.x, 0.0, wish.z);
+        let flat = Vec3::new(self.velocity.x, 0.0, self.velocity.z);
+        let agility = if self.support.is_some() { self.grip } else { self.steering };
+        let flat = flat + (wish - flat).clamp_length_max(agility * delta);
+        self.velocity = Vec3::new(flat.x, self.velocity.y, flat.z);
+
+        let mover = self.mover(space);
+        if self.support.is_some() {
+            let (position, walls) = mover.walk(self.position, flat * delta);
+            self.position = position;
+            self.lean(&walls);
+            self.velocity.y = 0.0;
+            self.support = mover.land(&mut self.position, self.stair);
+        } else {
+            let fall = self.velocity.y;
+            self.velocity.y -= self.gravity * delta;
+            let motion = Vec3::new(flat.x, (fall + self.velocity.y) * 0.5, flat.z) * delta;
+            let moved = mover.push(self.position, motion);
+            self.position = moved.position;
+            self.lean(&moved.walls);
+            if let Some(ground) = moved.ground.filter(|_| self.velocity.y <= 0.0) {
+                self.velocity.y = 0.0;
+                self.support = Some(ground);
+            }
+        }
+        self.aloft = if self.support.is_some() { 0.0 } else { self.aloft + delta };
+    }
+
+    fn mover<'a>(&self, space: &'a Space) -> Mover<'a> {
+        let reach = (self.height - self.radius).max(self.radius);
+        Mover {
+            space,
+            probe: Probe { a: Vec3::Y * self.radius, b: Vec3::Y * reach, radius: self.radius },
+            filter: self.filter,
+            steepest: self.slope.to_radians().cos(),
+            stair: self.stair,
+            feet: self.position.y,
+            edge: if self.support.is_some() { ROLLING } else { LANDING },
+        }
+    }
+
+    /// Retire de la vitesse ce que les obstacles arrêtent.
+    fn lean(&mut self, walls: &[Vec3]) {
+        for wall in walls {
+            self.velocity -= *wall * self.velocity.dot(*wall).min(0.0);
+        }
+    }
+}
+
+struct Mover<'a> {
+    space: &'a Space,
+    probe: Probe,
+    filter: Filter,
+    steepest: f32,
+    stair: f32,
+    /// Hauteur des pieds au début du pas.
+    feet: f64,
+    edge: f32,
+}
+
+/// Résultat d'un déplacement.
+struct Moved {
+    position: DVec3,
+    /// Directions dans lesquelles les obstacles ont repoussé.
+    walls: Vec<Vec3>,
+    ground: Option<Support>,
+}
+
+impl Mover<'_> {
+    /// Vrai si un contact peut porter le corps : une pente douce, ou l'arête d'une surface plate
+    /// pas plus haute qu'une marche, sur laquelle le bas arrondi du corps roule.
+    fn holds(&self, touch: &Touch) -> bool {
+        if touch.normal.y >= self.steepest {
+            return true;
+        }
+        let is_high = touch.point.y > self.feet + f64::from(self.stair) + 1.0e-3;
+        if touch.normal.y < self.edge || is_high {
+            return false;
+        }
+        let inward = -Vec3::new(touch.normal.x, 0.0, touch.normal.z).normalize_or_zero();
+        let nudge = self.probe.radius * 0.1;
+        let above = touch.point + ((inward + Vec3::Y) * nudge).as_dvec3();
+        let face = self.space.raycast(above, Vec3::NEG_Y, nudge * 2.0, &self.filter);
+        face.is_some_and(|face| face.normal.y >= self.steepest)
+    }
+
+    fn deepest(&self, position: DVec3, wanted: impl Fn(&Touch) -> bool) -> Option<Touch> {
+        let mut found: Option<Touch> = None;
+        self.space.touch(position, &self.probe, 0.0, &self.filter, &mut |touch| {
+            let is_deeper = found.is_none_or(|best| touch.depth > best.depth);
+            if touch.depth > self.probe.radius * SKIN && is_deeper && wanted(&touch) {
+                found = Some(touch);
+            }
+        });
+        found
+    }
+
+    /// Avance en glissant le long des obstacles.
+    fn push(&self, position: DVec3, motion: Vec3) -> Moved {
+        // Jamais plus d'un demi-rayon à la fois : rien ne peut être traversé.
+        let count = (motion.length() / (self.probe.radius * 0.5)).ceil().clamp(1.0, 256.0);
+        let mut part = motion / count;
+        let mut moved = Moved { position, walls: Vec::new(), ground: None };
+        for _ in 0..count as u32 {
+            moved.position += part.as_dvec3();
+            for _ in 0..CORRECTIONS {
+                let Some(touch) = self.deepest(moved.position, |_| true) else {
+                    break;
+                };
+                let way = if self.holds(&touch) {
+                    moved.ground = Some(support(&touch));
+                    Vec3::Y
+                } else {
+                    let way = aside(touch.normal);
+                    moved.walls.push(way);
+                    way
+                };
+                let length = touch.depth / way.dot(touch.normal).max(0.1);
+                moved.position += (way * length.min(self.probe.radius)).as_dvec3();
+                part -= way * part.dot(way).min(0.0);
+            }
+        }
+        moved
+    }
+
+    /// Avance au sol, en montant sur ce qui n'est pas plus haut qu'une marche. Rend aussi les
+    /// directions dans lesquelles on a été repoussé.
+    fn walk(&self, position: DVec3, motion: Vec3) -> (DVec3, Vec<Vec3>) {
+        let direct = self.push(position, motion);
+        let asked = motion.length();
+        let progress = |end: DVec3| (end - position).as_vec3().dot(motion.normalize_or_zero());
+        let done = progress(direct.position);
+        if self.stair <= 0.0 || direct.walls.is_empty() || done > asked * 0.99 {
+            return (direct.position, direct.walls);
+        }
+        let raised = self.push(position, Vec3::Y * self.stair).position;
+        let climbed = (raised.y - position.y) as f32;
+        let mut stepped = self.push(raised, motion);
+        let is_better = climbed > 0.0 && progress(stepped.position) > done + asked * 0.01;
+        if is_better && self.land(&mut stepped.position, climbed + self.stair).is_some() {
+            return (stepped.position, stepped.walls);
+        }
+        (direct.position, direct.walls)
+    }
+
+    /// Descend jusqu'à un sol assez plat, s'il y en a un à moins de `reach`.
+    fn land(&self, position: &mut DVec3, reach: f32) -> Option<Support> {
+        let count = (reach / (self.probe.radius * 0.5)).ceil().max(1.0);
+        let part = f64::from(reach / count);
+        for index in 1..=count as u32 {
+            let mut place = *position - DVec3::Y * part * f64::from(index);
+            let mut ground = None;
+            for _ in 0..CORRECTIONS {
+                let Some(touch) = self.deepest(place, |touch| self.holds(touch)) else {
+                    break;
+                };
+                place.y += f64::from((touch.depth / touch.normal.y).min(self.probe.radius));
+                ground = Some(support(&touch));
+            }
+            if ground.is_some() {
+                // Un mur frôlé en descendant ne doit pas laisser le corps enfoncé.
+                *position = self.push(place, Vec3::ZERO).position;
+                return ground;
+            }
+        }
+        None
+    }
+}
+
+/// Direction dans laquelle un mur repousse : de côté même s'il est incliné, afin qu'une pente trop
+/// raide ne se gravisse pas en forçant.
+fn aside(normal: Vec3) -> Vec3 {
+    let side = Vec3::new(normal.x, 0.0, normal.z);
+    if normal.y > 0.0 && side.length() > 0.2 { side.normalize() } else { normal }
+}
+
+fn support(touch: &Touch) -> Support {
+    Support { collider: touch.collider, owner: touch.owner, normal: touch.normal }
+}
