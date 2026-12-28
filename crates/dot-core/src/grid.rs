@@ -77,11 +77,18 @@ impl PoissonSet {
     }
 
     pub fn is_free(&self, point: Vec3) -> bool {
+        self.is_free_within(point, self.radius)
+    }
+
+    /// Variante plus tolérante, pour une distance inférieure au rayon de l'ensemble.
+    pub fn is_free_within(&self, point: Vec3, reach: f32) -> bool {
         let scaled = point / self.radius;
         let cell = scaled.floor();
         let inside = scaled - cell;
         let cell = cell.as_ivec3();
-        let limit = self.radius * self.radius;
+        let reach = reach.min(self.radius);
+        let limit = reach * reach;
+        let span = limit / (self.radius * self.radius);
 
         for offset in neighbours() {
             let gap = Vec3::select(
@@ -89,7 +96,7 @@ impl PoissonSet {
                 inside,
                 Vec3::select(offset.cmpgt(IVec3::ZERO), 1.0 - inside, Vec3::ZERO),
             );
-            if gap.length_squared() >= 1.0 {
+            if gap.length_squared() >= span {
                 continue;
             }
             let mut index = self.slots.0[self.slot_index(cell + offset)].head;

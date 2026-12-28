@@ -37,17 +37,17 @@ fn les_primitives_sont_couvertes_sans_trou_ni_amas() {
         let dots = primitive.sample(spacing, [255; 4], 7);
         let points: Vec<Vec3> = dots.iter().map(|dot| dot.position.into()).collect();
         let grid = PointGrid::new(&points, spacing);
-        let expected = 0.57 * area(primitive) / (spacing * spacing);
+        let expected = 0.62 * area(primitive) / (spacing * spacing);
         let ratio = points.len() as f32 / expected;
-        assert!((0.85..1.15).contains(&ratio), "{primitive:?} : {ratio}");
+        assert!((0.85..1.25).contains(&ratio), "{primitive:?} : {ratio}");
 
         for &point in points.iter().step_by(17) {
             let near = grid.nearest(point, 2, 1.0);
-            assert!(near[1].1.sqrt() >= spacing * 0.999, "{primitive:?}");
+            assert!(near[1].1.sqrt() >= spacing * 0.899, "{primitive:?}");
         }
         for candidate in primitive.sample(spacing * 0.7, [255; 4], 99) {
             let gap = grid.nearest(candidate.position.into(), 1, 1.0)[0].1.sqrt();
-            assert!(gap < spacing * 1.45, "{primitive:?} : trou de {}", gap / spacing);
+            assert!(gap < spacing * 1.15, "{primitive:?} : trou de {}", gap / spacing);
         }
     }
 }

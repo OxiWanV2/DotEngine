@@ -7,9 +7,11 @@ use crate::grid::PoissonSet;
 use crate::rng::Rng;
 
 /// Diamètre d'un point, en espacements, pour couvrir une surface sans trou.
-pub const COVER: f32 = 2.0;
-/// Candidats proposés par carré d'un espacement de côté.
+pub const COVER: f32 = 2.1;
+/// Candidats proposés par carré d'un espacement de côté, à chaque passe.
 const CANDIDATES: f32 = 6.0;
+/// La seconde passe comble les trous laissés par la première en serrant un peu les points.
+const PASSES: [f32; 2] = [1.0, 0.9];
 
 /// Répartit des points sur des surfaces en respectant une distance minimale entre eux.
 #[derive(Debug)]
@@ -36,16 +38,20 @@ impl Sampler {
     /// Couvre une surface d'aire donnée. `place` reçoit deux coordonnées dans `[0, 1)` et doit
     /// leur faire correspondre un point de densité uniforme.
     pub fn cover(&mut self, area: f32, mut place: impl FnMut(Vec2) -> Dot) {
-        let wanted = area / (self.spacing * self.spacing) * CANDIDATES + self.rng.unit();
-        let start = Vec2::new(self.rng.unit(), self.rng.unit());
-        for index in 0..wanted.min(4.0e9) as u32 {
-            // Suite R2 : chaque nouveau candidat tombe loin des précédents.
-            let step = |ratio: f64| (f64::from(index) * ratio).fract() as f32;
-            let spot =
-                start + Vec2::new(step(0.754_877_666_246_692_7), step(0.569_840_290_998_053_2));
-            let dot = place(spot.fract());
-            if self.set.try_insert(dot.position.into()) {
-                self.dots.push(dot);
+        for tightness in PASSES {
+            let wanted = area / (self.spacing * self.spacing) * CANDIDATES + self.rng.unit();
+            let start = Vec2::new(self.rng.unit(), self.rng.unit());
+            for index in 0..wanted.min(4.0e9) as u32 {
+                // Suite R2 : chaque nouveau candidat tombe loin des précédents.
+                let step = |ratio: f64| (f64::from(index) * ratio).fract() as f32;
+                let spot =
+                    start + Vec2::new(step(0.754_877_666_246_692_7), step(0.569_840_290_998_053_2));
+                let dot = place(spot.fract());
+                let position = dot.position.into();
+                if self.set.is_free_within(position, self.spacing * tightness) {
+                    self.set.insert(position);
+                    self.dots.push(dot);
+                }
             }
         }
     }

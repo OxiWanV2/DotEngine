@@ -1,0 +1,169 @@
+@group(2) @binding(0) var<storage, read> list: array<u32>;
+
+struct Splat {
+    @builtin(position) clip: vec4f,
+    @location(0) spot: vec2f,
+    @location(1) now: vec3f,
+    @location(2) past: vec3f,
+    @location(3) @interpolate(flat) normal: vec4f,
+    @location(4) @interpolate(flat) id: u32,
+    @location(5) @interpolate(flat) pixels: f32,
+}
+
+struct Buffers {
+    @location(0) albedo: vec4f,
+    @location(1) normal: vec4f,
+    @location(2) surface: vec4f,
+    @location(3) velocity: vec2f,
+}
+
+const NORMAL_NONE = 0.0;
+const NORMAL_UNLIT = 1.0 / 3.0;
+const NORMAL_LIT = 1.0;
+
+// Rayon du disque de même surface que la police, en rayons du point.
+fn extent(flags: u32) -> f32 {
+    return f32(flags >> 8u & 255u) / 128.0;
+}
+
+fn squash(p: vec4f) -> vec3f {
+    return vec3f(p.xy, p.w);
+}
+
+fn emit(id: u32, found: Dot, spot: vec2f, offset: vec3f, normal: vec4f) -> Splat {
+    var out: Splat;
+    let place = vec4f(found.position + offset, 1.0);
+    out.clip = view.clip * place;
+    out.spot = spot;
+    out.now = squash(view.steady * place);
+    out.past = squash(view.past * vec4f(past_position(id) + offset, 1.0));
+    out.normal = normal;
+    out.id = id;
+    out.pixels = found.pixels;
+    return out;
+}
+
+@vertex
+fn quad(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
+    let id = list[index];
+    let found = fetch(id);
+    let flags = surfaces[found.surface].flags;
+    let spot = vec2f(vec2u(corner & 1u, corner >> 1u)) * 2.0 - 1.0;
+    let direction = sight(found.position);
+
+    var normal = vec4f(-direction, NORMAL_NONE);
+    if found.has_normal {
+        // Une surface ouverte se regarde des deux côtés.
+        let facing = dot(found.normal, direction) > 0.0 && (flags & SOLID) == 0u;
+        normal = vec4f(select(found.normal, -found.normal, facing), NORMAL_LIT);
+    }
+    if (flags & LIT) == 0u {
+        normal.w = NORMAL_UNLIT;
+    }
+
+    var across = view.right.xyz;
+    var along = view.up.xyz;
+    if (flags & (FACES_CAMERA | CUBE)) == 0u && found.has_normal {
+        // Vu par la tranche, un disque tomberait entre deux pixels : on le redresse un peu.
+        let tilt = abs(dot(normal.xyz, direction));
+        let least = min(0.75 / max(found.pixels, 0.75), 1.0);
+        let up = normalize(normal.xyz - direction * max(least - tilt, 0.0));
+        let guide = select(found.axes[1], found.axes[0], abs(dot(normal.xyz, found.axes[1])) > 0.98);
+        across = normalize(cross(guide, up));
+        along = cross(up, across);
+    }
+    let radius = found.radius * select(1.0, extent(flags), (flags & CUBE) != 0u);
+    let offset = (across * spot.x + along * spot.y) * radius;
+    return emit(id, found, spot, offset, normal);
+}
+
+@vertex
+fn cube(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
+    let id = list[index];
+    let found = fetch(id);
+    let direction = sight(found.position);
+    let face = corner / 6u;
+    // Deux triangles : 0 1 2, 2 1 3.
+    let step = corner % 6u;
+    let vertex = select(step, array(2u, 1u, 3u)[step % 3u], step >= 3u);
+    let spot = vec2f(vec2u(vertex & 1u, vertex >> 1u)) * 2.0 - 1.0;
+
+    let outward = found.axes[face] * select(1.0, -1.0, dot(found.axes[face], direction) > 0.0);
+    let offset = outward + found.axes[(face + 1u) % 3u] * spot.x + found.axes[(face + 2u) % 3u] * spot.y;
+    let lit = (surfaces[found.surface].flags & LIT) != 0u;
+    let normal = vec4f(outward, select(NORMAL_UNLIT, NORMAL_LIT, lit));
+    return emit(id, found, spot, offset * found.radius, normal);
+}
+
+// Opacité de la police en un point de la vignette.
+fn coverage(spot: vec2f, flags: u32, pixels: f32) -> f32 {
+    let away = dot(spot, spot);
+    if (flags & SOFT) != 0u {
+        return max(exp(-3.0 * away) - 0.05, 0.0) / 0.95;
+    }
+    let disc = extent(flags) - sqrt(away);
+    if (flags & (ROUND | CUBE)) != 0u || pixels < 2.0 {
+        return select(0.0, 1.0, disc >= 0.0);
+    }
+    let layer = flags & LAYER_MASK;
+    let field = textureSampleLevel(shapes, shape_sampler, spot * vec2f(0.5, -0.5) + 0.5, layer, 0.0).r;
+    let edge = field - 128.0 / 255.0;
+    return select(0.0, 1.0, mix(disc, edge, smoothstep(2.0, 4.0, pixels)) >= 0.0);
+}
+
+// Tramage : bruit de gradient entrelacé, décalé à chaque image et pour chaque point.
+fn threshold(pixel: vec2f, id: u32) -> f32 {
+    let frame = f32(view.frame % 64u * (view.flags >> 1u & 1u));
+    let shifted = pixel + 5.588238 * frame;
+    let noise = fract(52.9829189 * fract(dot(shifted, vec2f(0.06711056, 0.00583715))));
+    return fract(noise + unit(hash(id)));
+}
+
+fn is_opaque(pixel: vec2f, id: u32, opacity: f32) -> bool {
+    return opacity >= 1.0 || opacity > threshold(pixel, id);
+}
+
+fn velocity(now: vec3f, past: vec3f) -> vec2f {
+    return (now.xy / now.z - past.xy / past.z) * vec2f(0.5, -0.5);
+}
+
+fn encode_emission(value: f32) -> f32 {
+    return log2(1.0 + value) / 14.0;
+}
+
+fn fill_buffers(id: u32, normal: vec4f, motion: vec2f) -> Buffers {
+    let surface = surfaces[surface_of(id)];
+    var out: Buffers;
+    out.albedo = vec4f(dot_color(id), 1.0);
+    out.normal = vec4f(normal.xyz * 0.5 + 0.5, normal.w);
+    out.surface = vec4f(surface.light.xy, encode_emission(surface.light.z), surface.light.w);
+    out.velocity = motion;
+    return out;
+}
+
+fn surface_of(id: u32) -> u32 {
+    if (id & LOOSE) != 0u {
+        return loose[id & ~LOOSE].surface;
+    }
+    let base = instances[draws[batches[id / BATCH_DOTS].draw].instance].surfaces;
+    return base + (points[point_index(id) * 3u + 2u] >> 24u);
+}
+
+@fragment
+fn paint(in: Splat) -> Buffers {
+    let surface = surfaces[surface_of(in.id)];
+    let opacity = coverage(in.spot, surface.flags, in.pixels) * surface.alpha;
+    if !is_opaque(in.clip.xy, in.id, opacity) {
+        discard;
+    }
+    return fill_buffers(in.id, in.normal, velocity(in.now, in.past));
+}
+
+@fragment
+fn paint_cube(in: Splat) -> Buffers {
+    let surface = surfaces[surface_of(in.id)];
+    if !is_opaque(in.clip.xy, in.id, surface.alpha) {
+        discard;
+    }
+    return fill_buffers(in.id, in.normal, velocity(in.now, in.past));
+}
