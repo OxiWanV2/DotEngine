@@ -10,6 +10,16 @@ pub(crate) struct Probe {
     pub radius: f32,
 }
 
+/// Coin, arête ou endroit d'une forme, testé contre les autres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Feeler {
+    pub probe: Probe,
+    /// Désigne l'endroit, d'un pas à l'autre.
+    pub mark: u32,
+    /// Vrai pour un coin ou une arête, faux pour un endroit lisse.
+    pub is_tip: bool,
+}
+
 /// Rencontre d'une sonde et d'une forme.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Contact {
@@ -20,6 +30,8 @@ pub struct Contact {
     /// Longueur à parcourir le long de la normale pour ne plus se toucher. Négative si les deux
     /// sont seulement proches.
     pub depth: f32,
+    /// Vrai si la sonde fait face à la surface, faux si c'est une arête ou un coin qui la touche.
+    pub is_face: bool,
 }
 
 impl Probe {
@@ -69,6 +81,6 @@ impl Probe {
         let gap = on_axis - point;
         let distance = gap.length();
         let normal = gap.try_normalize()?;
-        Some(Contact { point, normal, depth: self.radius - distance })
+        Some(Contact { point, normal, depth: self.radius - distance, is_face: false })
     }
 }

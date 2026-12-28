@@ -13,6 +13,9 @@ impl Aabb {
     pub const NOWHERE: Self =
         Self { low: Vec3::splat(f32::INFINITY), high: Vec3::splat(f32::NEG_INFINITY) };
 
+    pub const EVERYWHERE: Self =
+        Self { low: Vec3::splat(f32::NEG_INFINITY), high: Vec3::splat(f32::INFINITY) };
+
     pub fn around(centre: Vec3, half: Vec3) -> Self {
         Self { low: centre - half, high: centre + half }
     }

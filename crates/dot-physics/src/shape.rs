@@ -3,7 +3,8 @@ use glam::{DVec3, Vec3};
 
 use crate::blocks::Blocks;
 use crate::ground::Ground;
-use crate::probe::{Contact, Probe};
+use crate::manifold::feel_box;
+use crate::probe::{Contact, Feeler, Probe};
 use crate::shell::Shell;
 use crate::tree::{Aabb, Ray};
 
@@ -39,6 +40,40 @@ impl Shape {
 
     pub fn cuboid(size: Vec3) -> Self {
         Self::Cuboid { half: size * 0.5 }
+    }
+
+    /// Boîte englobante au plus juste.
+    pub(crate) fn extent(&self) -> Option<Aabb> {
+        match self {
+            Self::Shell(shell) => shell.extent(),
+            _ => self.bounds(),
+        }
+    }
+
+    /// Rayon des boules qui arrondissent à peine les coins d'une forme.
+    pub(crate) fn rounding(half: Vec3) -> f32 {
+        let thin = half.min_element();
+        let girth = half.element_sum() - thin - half.max_element();
+        (thin * 0.9).min(girth * 0.1)
+    }
+
+    /// Coins, arêtes et autres endroits par où la forme peut en toucher une autre dans une zone.
+    pub(crate) fn feelers(&self, area: &Aabb, visit: &mut dyn FnMut(Feeler)) {
+        match self {
+            Self::Ball { radius } => {
+                visit(Feeler { probe: Probe::ball(Vec3::ZERO, *radius), mark: 0, is_tip: true });
+            }
+            Self::Capsule { half, radius } => {
+                let (low, high) = (Vec3::NEG_Y * *half, Vec3::Y * *half);
+                for (mark, (a, b)) in (0..).zip([(low, low), (high, high), (low, high)]) {
+                    visit(Feeler { probe: Probe { a, b, radius: *radius }, mark, is_tip: true });
+                }
+            }
+            Self::Cuboid { half } => feel_box(*half, area, visit),
+            Self::Shell(shell) => shell.feelers(area, visit),
+            Self::Blocks(blocks) => blocks.feelers(area, visit),
+            Self::Ground(_) => {}
+        }
     }
 
     /// Boîte englobante, ou rien si la forme est vide. Un sol n'a pas de limites.
@@ -114,18 +149,20 @@ fn against_ball(probe: &Probe, centre: Vec3, radius: f32) -> Option<Contact> {
     let gap = on_axis - centre;
     let normal = gap.try_normalize().unwrap_or(Vec3::Y);
     let depth = probe.radius + radius - gap.length();
-    Some(Contact { point: centre + normal * radius, normal, depth })
+    Some(Contact { point: centre + normal * radius, normal, depth, is_face: true })
 }
 
 fn against_box(probe: &Probe, half: Vec3) -> Option<Contact> {
     let (on_axis, on_box) = probe.approach(Vec3::ZERO, |point| point.clamp(-half, half));
     if on_axis != on_box {
-        return probe.against(on_axis, on_box);
+        let is_face = (on_axis - on_box).abs().cmpgt(Vec3::ZERO).bitmask().count_ones() == 1;
+        return probe.against(on_axis, on_box).map(|contact| Contact { is_face, ..contact });
     }
     let gaps = half - on_axis.abs();
     let axis = gaps.min_position();
     let normal = Vec3::AXES[axis] * 1f32.copysign(on_axis[axis]);
-    Some(Contact { point: on_axis + normal * gaps[axis], normal, depth: probe.radius + gaps[axis] })
+    let depth = probe.radius + gaps[axis];
+    Some(Contact { point: on_axis + normal * gaps[axis], normal, depth, is_face: true })
 }
 
 fn cast_ball(ray: &Ray, centre: Vec3, radius: f32) -> Option<(f32, Vec3)> {

@@ -2,13 +2,21 @@ use std::collections::HashMap;
 
 use dot_core::rng::hash;
 use dot_format::{Grid, Model};
-use glam::{IVec3, Vec3};
+use glam::{IVec3, Mat3, Vec3};
 
-use crate::probe::{Contact, Probe};
+use crate::field::Field;
+use crate::manifold::weigh_cells;
+use crate::probe::{Contact, Feeler, Probe};
 use crate::tree::{Aabb, Ray};
 
 /// Côté d'un paquet de cases.
 const SIDE: i32 = 8;
+/// Finesse du champ de distance, en mesures le long du plus grand côté.
+const FINEST: f32 = 40.0;
+/// Cases autour d'un point où le bord est cherché.
+const SEARCH: i32 = 4;
+/// Arrondi des arêtes, en part d'une case.
+const ROUNDING: f32 = 0.1;
 const FACES: [IVec3; 6] = [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z];
 
 /// Cases pleines d'un monde en grille, modifiables à tout moment.
@@ -110,6 +118,122 @@ impl Blocks {
             .then(|| Aabb { low: edge(self.low), high: edge(self.high + IVec3::ONE) })
     }
 
+    /// Centre de gravité et inertie, pour une masse de un.
+    pub(crate) fn weigh(&self) -> Option<(Vec3, Mat3)> {
+        weigh_cells(self.cells().map(|cell| self.centre_of(cell)), self.cell)
+    }
+
+    /// Vrai si les cases pleines forment une boîte, à quelques-unes près.
+    pub(crate) fn is_box(&self) -> bool {
+        let whole = (self.high - self.low + 1).max(IVec3::ZERO).as_i64vec3().element_product();
+        self.cells().count() as i64 * 100 >= whole * 97
+    }
+
+    pub(crate) fn field(&self) -> Option<Field> {
+        let cells = (self.high - self.low + 1).max_element() as f32;
+        // Des mesures alignées sur les cases gardent leurs faces bien planes.
+        let longest = if cells * 2.0 <= FINEST { cells * 2.0 } else { cells.min(FINEST) };
+        let field = Field::new(&self.bounds()?, longest, |point| self.distance(point));
+        field.is_solid().then_some(field)
+    }
+
+    /// Distance signée au bord de la matière, bornée à quelques cases.
+    fn distance(&self, point: Vec3) -> f32 {
+        let cell = self.cell_of(point);
+        let is_inside = self.is_filled(cell);
+        let mut nearest = SEARCH as f32 * self.cell;
+        for ring in 1..=SEARCH {
+            for index in 0..(ring * 2 + 1).pow(3) {
+                let side = ring * 2 + 1;
+                let offset = IVec3::new(index % side, index / side % side, index / side / side);
+                let offset = offset - ring;
+                if offset.abs().max_element() == ring && self.is_filled(cell + offset) != is_inside
+                {
+                    let centre = self.centre_of(cell + offset);
+                    let out = ((point - centre).abs() - self.cell * 0.5).max(Vec3::ZERO);
+                    nearest = nearest.min(out.length());
+                }
+            }
+            if nearest <= (ring - 1) as f32 * self.cell {
+                break;
+            }
+        }
+        if is_inside { -nearest } else { nearest }
+    }
+
+    fn cells(&self) -> impl Iterator<Item = IVec3> {
+        let mut chunks: Vec<_> = self.chunks.iter().collect();
+        // L'ordre d'une table de hachage change à chaque lancement, pas celui des collisions.
+        chunks.sort_unstable_by_key(|(chunk, _)| chunk.to_array());
+        chunks.into_iter().flat_map(move |(chunk, bits)| {
+            (0..SIDE * SIDE * SIDE).filter_map(move |index| {
+                let inside = IVec3::new(index % SIDE, index / SIDE % SIDE, index / SIDE / SIDE);
+                let bit = inside.x + inside.y * SIDE;
+                let is_filled = bits[inside.z as usize] >> bit & 1 == 1;
+                is_filled.then_some(chunk * SIDE + inside)
+            })
+        })
+    }
+
+    /// Arêtes saillantes des cases d'une zone, réunies en segments, et leurs bouts.
+    pub(crate) fn feelers(&self, area: &Aabb, visit: &mut dyn FnMut(Feeler)) {
+        let low = self.cell_of(area.low).max(self.low);
+        let high = self.cell_of(area.high).min(self.high);
+        let mut edges: Vec<(usize, i32, i32, i32)> = Vec::new();
+        let mut see = |cell: IVec3| {
+            let free = FACES.map(|face| !self.is_filled(cell + face));
+            for axis in 0..3 {
+                let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                for corner in 0..4 {
+                    if free[u * 2 + corner % 2] && free[v * 2 + corner / 2] {
+                        edges.push((axis * 4 + corner, cell[u], cell[v], cell[axis]));
+                    }
+                }
+            }
+        };
+        let is_near = |cell: &IVec3| cell.cmpge(low).all() && cell.cmple(high).all();
+        let size = (high - low + 1).max(IVec3::ZERO).as_i64vec3().element_product();
+        if size > self.chunks.len() as i64 * i64::from(SIDE * SIDE * SIDE) {
+            self.cells().filter(is_near).for_each(see);
+        } else {
+            for z in low.z..=high.z {
+                for y in low.y..=high.y {
+                    let row = (low.x..=high.x).map(|x| IVec3::new(x, y, z));
+                    row.filter(|cell| self.is_filled(*cell)).for_each(&mut see);
+                }
+            }
+        }
+        edges.sort_unstable();
+        let is_next = |a: &(usize, i32, i32, i32), b: &(usize, i32, i32, i32)| {
+            (a.0, a.1, a.2, a.3 + 1) == (b.0, b.1, b.2, b.3)
+        };
+        for run in edges.chunk_by(is_next) {
+            let (side, across, over, start) = run[0];
+            let (axis, corner) = (side / 4, side % 4);
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let radius = self.cell * ROUNDING;
+            let inner = self.cell * 0.5 - radius;
+            let end = |along: i32, way: f32| {
+                let mut cell = IVec3::ZERO;
+                (cell[u], cell[v], cell[axis]) = (across, over, along);
+                let mut offset = Vec3::ZERO;
+                (offset[u], offset[v], offset[axis]) = (
+                    if corner % 2 == 0 { inner } else { -inner },
+                    if corner / 2 == 0 { inner } else { -inner },
+                    way * inner,
+                );
+                self.centre_of(cell) + offset
+            };
+            let (a, b) = (end(start, -1.0), end(start + run.len() as i32 - 1, 1.0));
+            let line = hash(side as u32 ^ hash(across as u32 ^ hash(over as u32)));
+            let marks = [hash(line ^ start as u32), hash(line ^ (start + run.len() as i32) as u32)];
+            for (a, b, mark) in [(a, a, marks[0]), (b, b, marks[1]), (a, b, line)] {
+                let probe = Probe { a, b, radius };
+                visit(Feeler { probe, mark: mark >> 1, is_tip: true });
+            }
+        }
+    }
+
     pub(crate) fn touch(&self, probe: &Probe, margin: f32, visit: &mut dyn FnMut(Contact)) {
         let Some(bounds) = self.bounds() else {
             return;
@@ -142,7 +266,9 @@ impl Blocks {
         let nearest = |point: Vec3| point.clamp(block.low, block.high);
         let (on_axis, on_block) = probe.approach(centre, nearest);
         if on_axis != on_block {
-            return probe.against(on_axis, on_block);
+            let is_face = (on_axis - on_block).abs().cmpgt(Vec3::ZERO).bitmask().count_ones() == 1;
+            let contact = probe.against(on_axis, on_block);
+            return contact.map(|contact| Contact { is_face, ..contact });
         }
         // Axe dans la case : on en sort par la face libre la plus proche.
         let inside = on_axis - centre;
@@ -155,6 +281,7 @@ impl Blocks {
                 point: on_axis + normal * gap,
                 normal,
                 depth: probe.radius + gap,
+                is_face: true,
             })
     }
 

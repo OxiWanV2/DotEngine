@@ -42,7 +42,11 @@ pub struct Walker {
     support: Option<Support>,
     /// Temps passé en l'air.
     aloft: f32,
+    pressed: Vec<Pressed>,
 }
+
+/// Solide contre lequel on marche, point touché et vitesse voulue à travers lui.
+type Pressed = (ColliderId, DVec3, Vec3);
 
 impl Default for Walker {
     fn default() -> Self {
@@ -59,6 +63,7 @@ impl Default for Walker {
             filter: Filter::default(),
             support: None,
             aloft: 0.0,
+            pressed: Vec::new(),
         }
     }
 }
@@ -70,6 +75,10 @@ impl Walker {
 
     pub fn support(&self) -> Option<Support> {
         self.support
+    }
+
+    pub(crate) fn pressed(&self) -> &[Pressed] {
+        &self.pressed
     }
 
     pub fn is_grounded(&self) -> bool {
@@ -99,10 +108,11 @@ impl Walker {
         self.velocity = Vec3::new(flat.x, self.velocity.y, flat.z);
 
         let mover = self.mover(space);
+        self.pressed.clear();
         if self.support.is_some() {
-            let (position, walls) = mover.walk(self.position, flat * delta);
-            self.position = position;
-            self.lean(&walls);
+            let moved = mover.walk(self.position, flat * delta);
+            self.position = moved.position;
+            self.lean(&moved.walls, wish);
             self.velocity.y = 0.0;
             self.support = mover.land(&mut self.position, self.stair);
         } else {
@@ -111,7 +121,7 @@ impl Walker {
             let motion = Vec3::new(flat.x, (fall + self.velocity.y) * 0.5, flat.z) * delta;
             let moved = mover.push(self.position, motion);
             self.position = moved.position;
-            self.lean(&moved.walls);
+            self.lean(&moved.walls, wish);
             if let Some(ground) = moved.ground.filter(|_| self.velocity.y <= 0.0) {
                 self.velocity.y = 0.0;
                 self.support = Some(ground);
@@ -134,9 +144,13 @@ impl Walker {
     }
 
     /// Retire de la vitesse ce que les obstacles arrêtent.
-    fn lean(&mut self, walls: &[Vec3]) {
+    fn lean(&mut self, walls: &[Wall], wish: Vec3) {
         for wall in walls {
-            self.velocity -= *wall * self.velocity.dot(*wall).min(0.0);
+            self.velocity -= wall.way * self.velocity.dot(wall.way).min(0.0);
+            let into = wish.dot(wall.way);
+            if into < 0.0 && self.pressed.iter().all(|pressed| pressed.0 != wall.collider) {
+                self.pressed.push((wall.collider, wall.point, wall.way * into));
+            }
         }
     }
 }
@@ -152,11 +166,18 @@ struct Mover<'a> {
     edge: f32,
 }
 
+/// Obstacle rencontré, et direction dans laquelle il a repoussé.
+#[derive(Clone, Copy)]
+struct Wall {
+    collider: ColliderId,
+    point: DVec3,
+    way: Vec3,
+}
+
 /// Résultat d'un déplacement.
 struct Moved {
     position: DVec3,
-    /// Directions dans lesquelles les obstacles ont repoussé.
-    walls: Vec<Vec3>,
+    walls: Vec<Wall>,
     ground: Option<Support>,
 }
 
@@ -206,7 +227,8 @@ impl Mover<'_> {
                     Vec3::Y
                 } else {
                     let way = aside(touch.normal);
-                    moved.walls.push(way);
+                    let wall = Wall { collider: touch.collider, point: touch.point, way };
+                    moved.walls.push(wall);
                     way
                 };
                 let length = touch.depth / way.dot(touch.normal).max(0.1);
@@ -217,24 +239,23 @@ impl Mover<'_> {
         moved
     }
 
-    /// Avance au sol, en montant sur ce qui n'est pas plus haut qu'une marche. Rend aussi les
-    /// directions dans lesquelles on a été repoussé.
-    fn walk(&self, position: DVec3, motion: Vec3) -> (DVec3, Vec<Vec3>) {
+    /// Avance au sol, en montant sur ce qui n'est pas plus haut qu'une marche.
+    fn walk(&self, position: DVec3, motion: Vec3) -> Moved {
         let direct = self.push(position, motion);
         let asked = motion.length();
         let progress = |end: DVec3| (end - position).as_vec3().dot(motion.normalize_or_zero());
         let done = progress(direct.position);
         if self.stair <= 0.0 || direct.walls.is_empty() || done > asked * 0.99 {
-            return (direct.position, direct.walls);
+            return direct;
         }
         let raised = self.push(position, Vec3::Y * self.stair).position;
         let climbed = (raised.y - position.y) as f32;
         let mut stepped = self.push(raised, motion);
         let is_better = climbed > 0.0 && progress(stepped.position) > done + asked * 0.01;
         if is_better && self.land(&mut stepped.position, climbed + self.stair).is_some() {
-            return (stepped.position, stepped.walls);
+            return stepped;
         }
-        (direct.position, direct.walls)
+        direct
     }
 
     /// Descend jusqu'à un sol assez plat, s'il y en a un à moins de `reach`.

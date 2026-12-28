@@ -3,12 +3,22 @@ use std::collections::HashMap;
 use dot_core::pose::{pose_matrices, rest_joints};
 use dot_format::Model;
 use glam::{IVec3, Vec2, Vec3};
+use rayon::prelude::*;
 
-use crate::probe::{Contact, Probe};
+use crate::field::Field;
+use crate::probe::{Contact, Feeler, Probe};
+use crate::shape::Shape;
 use crate::tree::{Aabb, Ray, Tree};
 
 /// Morceaux de surface au plus : au-delà, ils sont élargis.
 const MAX_PATCHES: usize = 400_000;
+/// Part du champ de vision au-delà de laquelle un point est à l'intérieur d'une surface.
+const ENCLOSED: f32 = 0.6;
+/// Finesse du champ de distance, en cases le long du plus grand côté.
+const FIELD: f32 = 28.0;
+/// Directions dans lesquelles sont cherchés les points les plus avancés, et points examinés.
+const OUTWARD: usize = 192;
+const EXAMINED: usize = 1 << 20;
 /// Un point sans normale n'a pas de face : feuillage, fumée, étincelle.
 const LEAST_NORMAL: f32 = 0.3;
 
@@ -23,15 +33,27 @@ struct Patch {
     half: Vec2,
 }
 
+const CORNERS: [Vec2; 4] =
+    [Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(-1.0, 1.0), Vec2::new(1.0, 1.0)];
+const SIDES: [Vec2; 4] = [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y];
+
 /// Surface solide tirée des points d'un modèle.
 #[derive(Clone, Debug)]
 pub struct Shell {
     patches: Vec<Patch>,
+    /// Côtés de chaque rectangle au-delà desquels la surface s'arrête ou plonge, un par bit.
+    sharp: Vec<u8>,
     /// Marge qui ferme les fentes entre rectangles voisins, pour les rayons seulement : une boule
     /// ne les sent pas.
     slack: f32,
+    /// Taille voulue des rectangles.
+    detail: f32,
     tree: Tree,
     bounds: Aabb,
+    /// Encombrement réel, sans la marge des rayons.
+    extent: Aabb,
+    /// Points les plus avancés dans toutes les directions.
+    rim: Vec<Vec3>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -71,7 +93,36 @@ impl Shell {
         let boxes: Vec<(Aabb, u32)> =
             patches.iter().zip(0..).map(|(patch, index)| (patch.bounds(slack), index)).collect();
         let bounds = boxes.iter().fold(Aabb::NOWHERE, |whole, (item, _)| whole.union(item));
-        Self { patches, slack, tree: Tree::new(boxes), bounds }
+        let extent =
+            patches.iter().fold(Aabb::NOWHERE, |whole, patch| whole.union(&patch.bounds(0.0)));
+        let (sharp, tree) = (Vec::new(), Tree::new(boxes));
+        let rim = rim(&points);
+        let mut shell = Self { patches, sharp, slack, detail, tree, bounds, extent, rim };
+        shell.sharp = shell.patches.par_iter().map(|patch| shell.sharp_sides(patch)).collect();
+        shell
+    }
+
+    fn sharp_sides(&self, patch: &Patch) -> u8 {
+        // Au-delà de la marge qui élargit aussi ce rectangle pour les rayons.
+        let step = (patch.half.min_element() * 0.5).max(self.slack * 1.5);
+        let is_sharp = |side: &Vec2| {
+            let from = patch.at((patch.half + step) * side) + patch.normal * step;
+            self.cast(&Ray::new(from, -patch.normal), step * 1.5).is_none()
+        };
+        SIDES.iter().zip(0..).map(|(side, bit)| u8::from(is_sharp(side)) << bit).sum()
+    }
+
+    /// Champ de distance de la matière enfermée, ou rien si la surface n'enferme rien.
+    pub(crate) fn field(&self) -> Option<Field> {
+        let field = Field::new(&self.extent()?, FIELD, |point| {
+            let (mut nearest, mut turns) = (f32::INFINITY, 0.0);
+            for patch in &self.patches {
+                nearest = nearest.min(patch.closest(point).distance_squared(point));
+                turns += patch.turns(point);
+            }
+            nearest.sqrt() * if turns > ENCLOSED { -1.0 } else { 1.0 }
+        });
+        field.is_solid().then_some(field)
     }
 
     /// Nombre de rectangles.
@@ -85,6 +136,36 @@ impl Shell {
 
     pub(crate) fn bounds(&self) -> Option<Aabb> {
         (!self.is_empty()).then_some(self.bounds)
+    }
+
+    pub(crate) fn extent(&self) -> Option<Aabb> {
+        (!self.is_empty()).then_some(self.extent)
+    }
+
+    pub(crate) fn rim(&self) -> &[Vec3] {
+        &self.rim
+    }
+
+    /// Petites boules posées contre l'intérieur de la surface, au milieu des rectangles et le long
+    /// de leurs côtés saillants.
+    pub(crate) fn feelers(&self, area: &Aabb, visit: &mut dyn FnMut(Feeler)) {
+        let radius = Shape::rounding(self.extent.half()).min(self.detail * 0.25);
+        self.tree.overlaps(area, &mut |index| {
+            let (patch, sharp) = (&self.patches[index as usize], self.sharp[index as usize]);
+            let under = |place: Vec2| patch.at(place) - patch.normal * radius;
+            let mut put = |a: Vec2, b: Vec2, part: u32| {
+                let probe = Probe { a: under(a), b: under(b), radius };
+                if area.overlaps(&probe.bounds(0.0)) {
+                    visit(Feeler { probe, mark: index * 5 + part, is_tip: part > 0 });
+                }
+            };
+            put(Vec2::ZERO, Vec2::ZERO, 0);
+            let inner = (patch.half - radius).max(Vec2::ZERO);
+            for (side, bit) in SIDES.iter().zip(0..).filter(|(_, bit)| sharp >> bit & 1 == 1) {
+                let (place, along) = (inner * side, patch.half * side.perp());
+                put(place - along, place + along, bit + 1);
+            }
+        });
     }
 
     pub(crate) fn touch(&self, probe: &Probe, margin: f32, visit: &mut dyn FnMut(Contact)) {
@@ -108,6 +189,25 @@ impl Shell {
         });
         nearest.1.map(|normal| (nearest.0, normal))
     }
+}
+
+fn rim(points: &[(Vec3, Vec3, f32)]) -> Vec<Vec3> {
+    let stride = points.len().div_ceil(EXAMINED).max(1);
+    let farthest = |way: Vec3| {
+        let ahead = |spot: &Vec3| spot.dot(way);
+        let spots = points.iter().step_by(stride).map(|point| point.0);
+        spots.max_by(|a, b| ahead(a).total_cmp(&ahead(b)))
+    };
+    (0..OUTWARD).into_par_iter().filter_map(|index| farthest(spread(index, OUTWARD))).collect()
+}
+
+/// Direction numéro `index` parmi `count` bien réparties.
+fn spread(index: usize, count: usize) -> Vec3 {
+    let turn = std::f32::consts::PI * (3.0 - 5f32.sqrt());
+    let height = 1.0 - (2 * index + 1) as f32 / count as f32;
+    let (sin, cos) = (index as f32 * turn).sin_cos();
+    let across = (1.0 - height * height).sqrt();
+    Vec3::new(across * cos, height, across * sin)
 }
 
 /// Regroupe les points par case et par orientation dominante, puis ajuste un rectangle sur chaque
@@ -150,7 +250,7 @@ fn gather(points: &[(Vec3, Vec3, f32)], detail: f32) -> Vec<Patch> {
         .into_values()
         .map(|(patch, low, high)| {
             let middle = (low + high) * 0.5;
-            let centre = patch.centre + patch.along * middle.x + patch.across() * middle.y;
+            let centre = patch.at(middle);
             Patch { centre, half: (high - low) * 0.5, ..patch }
         })
         .collect();
@@ -178,9 +278,33 @@ impl Patch {
         Vec2::new(gap.dot(self.along), gap.dot(self.across()))
     }
 
-    fn closest(&self, point: Vec3) -> Vec3 {
-        let spot = self.spot(point).clamp(-self.half, self.half);
+    fn at(&self, spot: Vec2) -> Vec3 {
         self.centre + self.along * spot.x + self.across() * spot.y
+    }
+
+    fn closest(&self, point: Vec3) -> Vec3 {
+        self.at(self.spot(point).clamp(-self.half, self.half))
+    }
+
+    /// Part du champ de vision que le rectangle occupe vu d'un point, négative vu de dehors. La
+    /// somme sur une surface fermée vaut un à l'intérieur et zéro à l'extérieur.
+    fn turns(&self, point: Vec3) -> f32 {
+        let gap = self.centre - point;
+        let square = gap.length_squared();
+        let turn = 4.0 * std::f32::consts::PI;
+        if square > self.half.length_squared() * 16.0 {
+            let area = 4.0 * self.half.x * self.half.y;
+            return area * gap.dot(self.normal) / (turn * square * square.sqrt());
+        }
+        let height = self.height(point);
+        let height = height.abs().max(1.0e-6).copysign(height);
+        let spot = self.spot(point);
+        let seen = |sign: &Vec2| {
+            let side = self.half * sign - spot;
+            let far = Vec3::new(side.x, side.y, height).length();
+            sign.x * sign.y * (side.x * side.y / (height * far)).atan()
+        };
+        -CORNERS.iter().map(seen).sum::<f32>() / turn
     }
 
     fn height(&self, point: Vec3) -> f32 {
@@ -204,6 +328,7 @@ impl Patch {
                 point: point - self.normal * height,
                 normal: self.normal,
                 depth: probe.radius - height,
+                is_face: true,
             };
             return (height > -probe.radius).then_some(contact);
         }

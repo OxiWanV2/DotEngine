@@ -62,7 +62,7 @@ impl Ground {
             let (gap, normal) = nearest;
             let depth = probe.radius - gap;
             if depth > -margin {
-                visit(Contact { point: *end - normal * gap, normal, depth });
+                visit(Contact { point: *end - normal * gap, normal, depth, is_face: true });
             }
         }
     }

@@ -3,9 +3,11 @@ use std::sync::Arc;
 use dot_core::Transform;
 use glam::{DVec3, Mat3, Vec3};
 
-use crate::probe::Probe;
+use crate::bodies::{Bodies, Body};
+use crate::probe::{Contact, Probe};
 use crate::shape::Shape;
 use crate::tree::{Aabb, Ray, Tree};
+use crate::walker::Walker;
 
 /// Pas sans bouger après lesquels un solide est de nouveau rangé avec le décor.
 const SETTLED: u32 = 60;
@@ -13,7 +15,7 @@ const SETTLED: u32 = 60;
 const WAITING: usize = 16;
 
 /// Désigne un solide. Une fois retiré, son identifiant ne désigne plus jamais rien.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ColliderId {
     index: u32,
     generation: u32,
@@ -28,13 +30,51 @@ pub struct Collider {
     pub layers: u32,
     /// Détecte ce qui le traverse sans l'arrêter.
     pub is_sensor: bool,
+    pub friction: f32,
+    /// Part de la vitesse rendue par un choc.
+    pub bounce: f32,
     /// Libre d'emploi, rendu avec chaque contact.
     pub owner: u64,
 }
 
 impl Collider {
     pub fn new(shape: impl Into<Arc<Shape>>, place: Transform) -> Self {
-        Self { shape: shape.into(), place, layers: 1, is_sensor: false, owner: 0 }
+        Self {
+            shape: shape.into(),
+            place,
+            layers: 1,
+            is_sensor: false,
+            friction: 0.6,
+            bounce: 0.0,
+            owner: 0,
+        }
+    }
+
+    /// Rencontres d'une sonde placée par rapport à `base`, dans l'orientation du monde.
+    pub(crate) fn touch(
+        &self,
+        base: DVec3,
+        probe: &Probe,
+        margin: f32,
+        visit: &mut dyn FnMut(Contact),
+    ) {
+        let place = &self.place;
+        let turn = place.rotation.conjugate();
+        let shrink = place.scale.recip();
+        let local = Probe {
+            a: turn * probe.a * shrink,
+            b: turn * probe.b * shrink,
+            radius: probe.radius * shrink,
+        };
+        let origin = place.inverse_apply(base);
+        self.shape.touch(origin, &local, margin * shrink, &mut |contact| {
+            visit(Contact {
+                point: place.rotation * contact.point * place.scale,
+                normal: place.rotation * contact.normal,
+                depth: contact.depth * place.scale,
+                is_face: contact.is_face,
+            });
+        });
     }
 }
 
@@ -91,6 +131,8 @@ struct Entry {
     home: Home,
     /// Pas écoulés depuis le dernier déplacement.
     rest: u32,
+    /// Change avec la forme.
+    version: u32,
 }
 
 #[derive(Debug, Default)]
@@ -100,8 +142,10 @@ struct Slot {
 }
 
 /// Ensemble des solides, rangés pour être retrouvés vite.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Space {
+    /// Pesanteur des corps libres.
+    pub gravity: Vec3,
     slots: Vec<Slot>,
     free: Vec<u32>,
     still: Tree,
@@ -110,6 +154,27 @@ pub struct Space {
     loose: Vec<u32>,
     endless: Vec<u32>,
     movers: Vec<u32>,
+    bodies: Bodies,
+    /// Zones où quelque chose a changé, à réveiller au prochain pas.
+    pub(crate) disturbed: Vec<Aabb>,
+}
+
+impl Default for Space {
+    fn default() -> Self {
+        Self {
+            gravity: Vec3::new(0.0, -9.81, 0.0),
+            slots: Vec::new(),
+            free: Vec::new(),
+            still: Tree::default(),
+            still_count: 0,
+            moving: Tree::default(),
+            loose: Vec::new(),
+            endless: Vec::new(),
+            movers: Vec::new(),
+            bodies: Bodies::default(),
+            disturbed: Vec::new(),
+        }
+    }
 }
 
 impl Space {
@@ -123,15 +188,19 @@ impl Space {
             bounds: Aabb::NOWHERE,
             home: Home::Empty,
             rest: SETTLED,
+            version: 0,
             collider,
         };
         self.slots[index as usize].entry = Some(entry);
         self.file(index);
+        self.disturb(index, 0.0);
         ColliderId { index, generation: self.slots[index as usize].generation }
     }
 
     pub fn remove(&mut self, id: ColliderId) {
         if self.get(id).is_some() {
+            self.disturb(id.index, 0.0);
+            self.bodies.remove(id);
             let slot = &mut self.slots[id.index as usize];
             slot.generation = slot.generation.wrapping_add(1);
             slot.entry = None;
@@ -143,8 +212,12 @@ impl Space {
     }
 
     pub fn get(&self, id: ColliderId) -> Option<&Collider> {
+        self.entry(id).map(|entry| &entry.collider)
+    }
+
+    fn entry(&self, id: ColliderId) -> Option<&Entry> {
         let slot = self.slots.get(id.index as usize)?;
-        slot.entry.as_ref().filter(|_| slot.generation == id.generation).map(|e| &e.collider)
+        slot.entry.as_ref().filter(|_| slot.generation == id.generation)
     }
 
     pub fn len(&self) -> usize {
@@ -157,30 +230,124 @@ impl Space {
 
     /// Déplace un solide en emportant ce qui repose dessus.
     pub fn move_to(&mut self, id: ColliderId, place: Transform) {
-        self.change(id, |collider| collider.place = place);
-        if let Some(entry) = self.entry_mut(id) {
-            let was_resting = std::mem::replace(&mut entry.rest, 0) > 0;
-            if was_resting {
-                self.movers.push(id.index);
-            }
+        if self.get(id).is_some_and(|collider| collider.place != place) {
+            self.disturb(id.index, 0.0);
+            self.shift(id, place, Some(0.0));
+        }
+    }
+
+    /// Déplace un solide, et réveille ce qui en est plus proche que `disturbs`.
+    pub(crate) fn shift(&mut self, id: ColliderId, place: Transform, disturbs: Option<f32>) {
+        let Some(entry) = self.entry_mut(id) else {
+            return;
+        };
+        entry.collider.place = place;
+        if std::mem::replace(&mut entry.rest, 0) >= SETTLED {
+            self.movers.push(id.index);
+        }
+        self.file(id.index);
+        if let Some(margin) = disturbs {
+            self.disturb(id.index, margin);
         }
     }
 
     /// Modifie un solide sans rien emporter : forme, couches, téléportation.
     pub fn change(&mut self, id: ColliderId, edit: impl FnOnce(&mut Collider)) {
-        let Some(entry) = self.entry_mut(id) else {
+        self.alter(id, |collider| {
+            let before = Arc::as_ptr(&collider.shape);
+            edit(collider);
+            !std::ptr::eq(before, Arc::as_ptr(&collider.shape))
+        });
+    }
+
+    /// `edit` rend vrai si la forme a changé.
+    fn alter(&mut self, id: ColliderId, edit: impl FnOnce(&mut Collider) -> bool) {
+        if self.get(id).is_none() {
             return;
-        };
-        edit(&mut entry.collider);
+        }
+        self.disturb(id.index, 0.0);
+        if let Some(entry) = self.entry_mut(id)
+            && edit(&mut entry.collider)
+        {
+            entry.version = entry.version.wrapping_add(1);
+        }
         self.file(id.index);
+        self.disturb(id.index, 0.0);
+    }
+
+    fn disturb(&mut self, index: u32, margin: f32) {
+        if let Some(entry) = &self.slots[index as usize].entry
+            && !entry.collider.is_sensor
+            && entry.home != Home::Empty
+        {
+            let area = match entry.home {
+                Home::Endless => Aabb::EVERYWHERE,
+                _ => entry.bounds.grown(margin + 1.0e-2),
+            };
+            self.disturbed.push(area);
+        }
+    }
+
+    /// Laisse un solide tomber et rouler librement, ou le fige de nouveau.
+    pub fn set_body(&mut self, id: ColliderId, body: Option<Body>) {
+        match (body, self.get(id).cloned()) {
+            (Some(body), Some(collider)) => {
+                self.bodies.set(id, &collider, self.version(id), body);
+            }
+            _ => self.bodies.remove(id),
+        }
+    }
+
+    pub fn body(&self, id: ColliderId) -> Option<&Body> {
+        self.bodies.get(id)
+    }
+
+    /// Accès en écriture, qui réveille le corps.
+    pub fn body_mut(&mut self, id: ColliderId) -> Option<&mut Body> {
+        self.bodies.get_mut(id)
+    }
+
+    /// Corps libres, avec vrai pour ceux qui dorment.
+    pub fn bodies(&self) -> impl Iterator<Item = (ColliderId, &Body, bool)> {
+        self.bodies.iter()
+    }
+
+    pub fn is_asleep(&self, id: ColliderId) -> bool {
+        self.bodies.is_asleep(id)
+    }
+
+    /// Donne un choc à un corps, en un point du monde.
+    pub fn push(&mut self, id: ColliderId, point: DVec3, impulse: Vec3) {
+        if let Some(place) = self.get(id).map(|collider| collider.place) {
+            self.bodies.push(id, &place, point, impulse);
+        }
+    }
+
+    /// Fait pousser par un personnage les corps contre lesquels il marche. `strength` est sa force
+    /// en newtons.
+    pub fn shove(&mut self, walker: &Walker, strength: f32, delta: f32) {
+        let mut bodies = std::mem::take(&mut self.bodies);
+        bodies.shove(self, walker, strength, delta);
+        self.bodies = bodies;
+    }
+
+    /// Avance les corps libres d'un pas, à appeler entre `start_step` et `end_step`, une fois le
+    /// décor mobile déplacé.
+    pub fn simulate(&mut self, delta: f32) {
+        if delta > 0.0 {
+            let mut bodies = std::mem::take(&mut self.bodies);
+            bodies.step(self, delta);
+            self.bodies = bodies;
+        }
     }
 
     /// Modifie des cases d'une grille solide.
     pub fn edit_blocks(&mut self, id: ColliderId, edit: impl FnOnce(&mut crate::Blocks)) {
-        self.change(id, |collider| {
+        self.alter(id, |collider| {
             if let Shape::Blocks(blocks) = Arc::make_mut(&mut collider.shape) {
                 edit(blocks);
             }
+            true
         });
     }
 
@@ -333,12 +500,19 @@ impl Space {
 
     /// Déplacement, au cours du dernier pas, d'un point solidaire d'un solide.
     pub fn carry(&self, id: ColliderId, point: DVec3) -> Vec3 {
-        let slot = &self.slots[id.index as usize];
-        let entry = slot.entry.as_ref().filter(|_| slot.generation == id.generation);
-        entry.filter(|entry| entry.before != entry.collider.place).map_or(Vec3::ZERO, |entry| {
+        let entry = self.entry(id).filter(|entry| entry.before != entry.collider.place);
+        entry.map_or(Vec3::ZERO, |entry| {
             let held = entry.before.inverse_apply(point);
             (entry.collider.place.apply(held) - point).as_vec3()
         })
+    }
+
+    pub(crate) fn bounds(&self, id: ColliderId) -> Aabb {
+        self.entry(id).map_or(Aabb::NOWHERE, |entry| entry.bounds)
+    }
+
+    pub(crate) fn version(&self, id: ColliderId) -> u32 {
+        self.entry(id).map_or(0, |entry| entry.version)
     }
 
     /// Rencontres d'une sonde placée par rapport à `base`.
@@ -352,43 +526,43 @@ impl Space {
     ) {
         let spot = probe.bounds(margin);
         let area = Aabb::in_world(base + spot.centre().as_dvec3(), spot.half());
-        let mut test = |index: u32, entry: &Entry| {
-            let place = &entry.collider.place;
-            let turn = place.rotation.conjugate();
-            let shrink = place.scale.recip();
-            let local = Probe {
-                a: turn * probe.a * shrink,
-                b: turn * probe.b * shrink,
-                radius: probe.radius * shrink,
-            };
-            let origin = place.inverse_apply(base);
-            entry.collider.shape.touch(origin, &local, margin * shrink, &mut |contact| {
+        self.near(&area, filter, &mut |id, collider| {
+            collider.touch(base, probe, margin, &mut |contact| {
                 visit(Touch {
-                    collider: self.id_of(index),
-                    owner: entry.collider.owner,
-                    point: base + (place.rotation * contact.point * place.scale).as_dvec3(),
-                    normal: place.rotation * contact.normal,
-                    depth: contact.depth * place.scale,
+                    collider: id,
+                    owner: collider.owner,
+                    point: base + contact.point.as_dvec3(),
+                    normal: contact.normal,
+                    depth: contact.depth,
                 });
             });
-        };
+        });
+    }
+
+    /// Solides dont la boîte croise une zone.
+    pub(crate) fn near(
+        &self,
+        area: &Aabb,
+        filter: &Filter,
+        visit: &mut dyn FnMut(ColliderId, &Collider),
+    ) {
         for (tree, home) in [(&self.still, Home::Still), (&self.moving, Home::Moving)] {
-            tree.overlaps(&area, &mut |index| {
+            tree.overlaps(area, &mut |index| {
                 if let Some(entry) = self.seen(index, home, filter) {
-                    test(index, entry);
+                    visit(self.id_of(index), &entry.collider);
                 }
             });
         }
         for index in &self.loose {
             if let Some(entry) = self.seen(*index, Home::Loose, filter)
-                && entry.bounds.overlaps(&area)
+                && entry.bounds.overlaps(area)
             {
-                test(*index, entry);
+                visit(self.id_of(*index), &entry.collider);
             }
         }
         for index in &self.endless {
             if let Some(entry) = self.seen(*index, Home::Endless, filter) {
-                test(*index, entry);
+                visit(self.id_of(*index), &entry.collider);
             }
         }
     }
