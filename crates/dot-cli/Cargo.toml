@@ -1,0 +1,26 @@
+[package]
+name = "dot-cli"
+description = "Outil en ligne de commande de DotEngine : conversion, inspection et rendu de modèles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "dotengine"
+path = "src/main.rs"
+
+[dependencies]
+dot-core.workspace = true
+dot-format.workspace = true
+dot-import.workspace = true
+dot-material.workspace = true
+dot-render.workspace = true
+glam.workspace = true
+
+[lints]
+workspace = true
