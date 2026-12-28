@@ -1,12 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
 use dot_core::{COVER, Sampler};
 use dot_format::{Clip, Dot, Group, MAX_DOT_SIZE, MAX_MATERIALS, Material, Model};
 use glam::{Mat2, Vec2, Vec3, Vec4};
+use rayon::prelude::*;
 
 use crate::error::{ImportError, Result, check_limit};
-use crate::texture::{Texture, Wrap, to_color};
-use crate::{Density, Options};
+use crate::texture::{Coverage, Texture, Wrap, to_color};
+use crate::{Density, Options, tidy_name};
 
 /// Points d'un semis régulier par carré d'un écart de côté.
 const FILL: f32 = 0.62;
@@ -14,8 +16,15 @@ const DEFAULT_COUNT: u32 = 400_000;
 /// En dessous, un point ne se verrait pas.
 const FAINTEST: f32 = 0.02;
 const DIMMEST: f32 = 1.0e-3;
-const ROUGHNESS_LEVELS: f32 = 15.0;
-const METALLIC_LEVELS: f32 = 7.0;
+/// Paliers de rugosité et de métal, du plus fin au plus grossier.
+const SHADES: [[f32; 2]; 5] = [[15.0, 7.0], [7.0, 3.0], [7.0, 1.0], [3.0, 1.0], [1.0, 1.0]];
+/// Matières qu'un modèle importé peut compter sans devenir pénible à modifier.
+const MANY_MATERIALS: usize = 64;
+/// Aspects comparés deux à deux pour choisir ces matières.
+const MANY_SHADES: usize = 512;
+/// Cosinus de la plus forte inclinaison donnée à un point par une carte de normales : au-delà, il
+/// ne couvrirait plus la surface où il est posé.
+const STEEPEST: f32 = 0.82;
 pub(crate) const NONE: u32 = u32::MAX;
 
 /// Sommet d'une face, repéré dans les listes de la scène. `NONE` quand l'attribut manque.
@@ -48,6 +57,10 @@ impl Map {
     pub fn new(texture: usize) -> Self {
         Self { texture, wrap: [Wrap::Repeat; 2], turn: Mat2::IDENTITY, shift: Vec2::ZERO }
     }
+
+    fn place(&self, uv: Vec2) -> Vec2 {
+        self.turn * uv + self.shift
+    }
 }
 
 /// Aspect d'une surface dans le fichier d'origine. Les couleurs sont en lumière linéaire.
@@ -60,6 +73,8 @@ pub(crate) struct Skin {
     pub light_map: Option<Map>,
     pub glow: Vec3,
     pub glow_map: Option<Map>,
+    /// Carte de normales et sa force.
+    pub relief_map: Option<(Map, f32)>,
     /// Opacité sous laquelle la surface est percée.
     pub cutoff: Option<f32>,
 }
@@ -73,8 +88,14 @@ impl Skin {
             light_map: None,
             glow: Vec3::ZERO,
             glow_map: None,
+            relief_map: None,
             cutoff: None,
         }
+    }
+
+    fn maps(&self) -> impl Iterator<Item = &Map> {
+        let relief = self.relief_map.as_ref().map(|(map, _)| map);
+        [&self.color_map, &self.light_map, &self.glow_map].into_iter().flatten().chain(relief)
     }
 }
 
@@ -107,7 +128,7 @@ impl Scene {
     }
 
     /// Répartit des points sur toutes les faces.
-    pub fn cover(self, options: &Options) -> Result<Model> {
+    pub fn cover(mut self, options: &Options) -> Result<Model> {
         let area: f64 = self.faces.iter().map(|face| f64::from(self.area(face))).sum();
         if area <= 0.0 {
             return Err(ImportError::Empty);
@@ -122,36 +143,96 @@ impl Scene {
         let count = area / f64::from(spacing * spacing) * f64::from(FILL);
         check_limit("nombre de points", count as u64, options.limits.max_dots.into())?;
 
-        let mut palette = Palette::default();
-        let mut samplers: BTreeMap<u16, Sampler> = BTreeMap::new();
+        self.reduce_textures();
+        let mut by_group: BTreeMap<u16, Vec<&Face>> = BTreeMap::new();
         for face in &self.faces {
-            let skin = &self.skins[face.material as usize];
-            let [a, b, c] = self.corners(face);
-            let Some(flat) = (b - a).cross(c - a).try_normalize() else {
-                continue;
-            };
-            let sampler = samplers.entry(face.group).or_insert_with(|| {
-                Sampler::new(spacing, options.seed.wrapping_add(face.group.into()))
-            });
-            let patch = Patch::new(&self, face, spacing);
-            sampler.triangle([a, b, c], |position, weights| {
-                let look = patch.look(&self, skin, weights)?;
-                let mut dot = Dot::new(position.into(), spacing * COVER, look.color)
-                    .with_normal(patch.normal(&self, weights, flat).into())
-                    .with_material(palette.index(face.material, skin, &look));
-                dot.group = patch.group(&self, weights);
-                Some(dot)
-            });
+            by_group.entry(face.group).or_default().push(face);
         }
-
-        let dots = samplers.into_values().flat_map(Sampler::into_dots).collect();
+        let covered: Vec<Covered> = by_group
+            .into_par_iter()
+            .map(|(group, faces)| {
+                self.cover_group(&faces, spacing, options.seed.wrapping_add(group.into()))
+            })
+            .collect();
+        let (dots, lights): (Vec<_>, Vec<_>) = covered.into_iter().unzip();
+        let (mut dots, lights) = (dots.concat(), lights.concat());
+        let materials = share_materials(&self.skins, &lights, &mut dots);
         Ok(Model {
             groups: if self.groups.is_empty() { vec![Group::new("racine")] } else { self.groups },
-            materials: palette.materials,
+            materials,
             clips: self.clips,
             ..Model::from_dots(dots)
         })
     }
+
+    /// Prépare chaque image en ne gardant que ce que les faces en montrent.
+    fn reduce_textures(&mut self) {
+        let mut textures = std::mem::take(&mut self.textures);
+        textures.par_iter_mut().enumerate().for_each(|(index, texture)| {
+            let maps: Vec<Vec<&Map>> = self
+                .skins
+                .iter()
+                .map(|skin| skin.maps().filter(|map| map.texture == index).collect())
+                .collect();
+            let mut coverage = Coverage::new(texture.size());
+            for face in &self.faces {
+                for map in &maps[face.material as usize] {
+                    coverage.add(self.uvs_of(face).map(|uv| map.place(uv)), map.wrap);
+                }
+            }
+            let is_color = |skin: &Skin| {
+                let maps = [&skin.color_map, &skin.glow_map];
+                maps.into_iter().flatten().any(|map| map.texture == index)
+            };
+            texture.reduce(coverage, self.skins.iter().any(is_color));
+        });
+        self.textures = textures;
+    }
+
+    fn uvs_of(&self, face: &Face) -> [Vec2; 3] {
+        face.corners.map(|corner| self.uvs.get(corner.uv as usize).copied().unwrap_or_default())
+    }
+
+    fn cover_group(&self, faces: &[&Face], spacing: f32, seed: u64) -> Covered {
+        let mut sampler = Sampler::new(spacing, seed);
+        let mut lights = Vec::new();
+        for face in faces {
+            let skin = &self.skins[face.material as usize];
+            let corners = self.corners(face);
+            let [a, b, c] = corners;
+            let Some(flat) = (b - a).cross(c - a).try_normalize() else {
+                continue;
+            };
+            let patch = Patch::new(self, face, skin, spacing);
+            let normal = |weights| patch.normal(self, weights, flat);
+            sampler.triangle(corners, normal, |weights, position, normal| {
+                let look = patch.look(self, skin, weights)?;
+                let normal = patch.relief(self, weights, normal);
+                let mut dot = Dot::new(position.into(), spacing * COVER, look.color)
+                    .with_normal(normal.into());
+                dot.group = patch.group(self, weights);
+                lights.push(Light {
+                    skin: face.material,
+                    roughness: look.roughness,
+                    metallic: look.metallic,
+                    emission: look.emission,
+                });
+                Some(dot)
+            });
+        }
+        (sampler.into_dots(), lights)
+    }
+}
+
+/// Points d'un groupe, et ce que la lumière fait de chacun.
+type Covered = (Vec<Dot>, Vec<Light>);
+
+#[derive(Clone, Copy, Debug)]
+struct Light {
+    skin: u32,
+    roughness: f32,
+    metallic: f32,
+    emission: f32,
 }
 
 struct Look {
@@ -167,14 +248,38 @@ struct Patch<'a> {
     uvs: [Vec2; 3],
     /// Écart entre deux points, dans l'espace des images.
     stride: f32,
+    relief: Option<Relief<'a>>,
+}
+
+/// Carte de normales, et directions de la surface qui suivent ses deux axes.
+struct Relief<'a> {
+    map: &'a Map,
+    strength: f32,
+    right: Vec3,
+    up: Vec3,
 }
 
 impl<'a> Patch<'a> {
-    fn new(scene: &Scene, face: &'a Face, spacing: f32) -> Self {
-        let uvs = face.corners.map(|corner| scene.uvs.get(corner.uv as usize).copied());
-        let uvs = uvs.map(|uv| uv.unwrap_or_default());
+    fn new(scene: &Scene, face: &'a Face, skin: &'a Skin, spacing: f32) -> Self {
+        let uvs = scene.uvs_of(face);
         let flat = (uvs[1] - uvs[0]).perp_dot(uvs[2] - uvs[0]).abs() * 0.5;
-        Self { face, uvs, stride: (flat / scene.area(face).max(1.0e-20)).sqrt() * spacing }
+        let stride = (flat / scene.area(face).max(1.0e-20)).sqrt() * spacing;
+        let relief = skin.relief_map.as_ref().and_then(|(map, strength)| {
+            let [a, b, c] = scene.corners(face);
+            let [ua, ub, uc] = uvs.map(|uv| map.place(uv));
+            let (du, dv) = (ub - ua, uc - ua);
+            let area = du.perp_dot(dv);
+            let right = ((b - a) * dv.y - (c - a) * du.y) / area;
+            // L'axe vertical d'une carte de normales monte, celui des images descend.
+            let up = ((b - a) * dv.x - (c - a) * du.x) / area;
+            (right.is_finite() && up.is_finite() && area != 0.0).then_some(Relief {
+                map,
+                strength: *strength,
+                right,
+                up,
+            })
+        });
+        Self { face, uvs, stride, relief }
     }
 
     fn mix<T>(weights: Vec3, values: [T; 3]) -> T
@@ -191,6 +296,36 @@ impl<'a> Patch<'a> {
         };
         let normal = Self::mix(weights, [*a, *b, *c]).normalize_or(flat);
         if normal.is_finite() { normal } else { flat }
+    }
+
+    fn read(
+        &self,
+        scene: &Scene,
+        map: &Map,
+        weights: Vec3,
+        read: fn(&Texture, Vec2, [Wrap; 2], f32) -> Vec4,
+    ) -> Vec4 {
+        let texture = &scene.textures[map.texture];
+        let zoom = map.turn.determinant().abs().sqrt();
+        let width = self.stride * zoom * texture.size().max_element() as f32;
+        read(texture, map.place(Self::mix(weights, self.uvs)), map.wrap, width)
+    }
+
+    /// Normale inclinée par la carte de normales.
+    fn relief(&self, scene: &Scene, weights: Vec3, normal: Vec3) -> Vec3 {
+        let Some(relief) = &self.relief else {
+            return normal;
+        };
+        let slope = self.read(scene, relief.map, weights, Texture::data).truncate() * 2.0 - 1.0;
+        let along = |axis: Vec3| (axis - normal * normal.dot(axis)).normalize_or_zero();
+        let tilt = (along(relief.right) * slope.x + along(relief.up) * slope.y) * relief.strength;
+        let tilted = (normal * slope.z.max(0.05) + tilt).normalize_or(normal);
+        let rise = tilted.dot(normal);
+        if rise >= STEEPEST {
+            return tilted;
+        }
+        let side = (tilted - normal * rise).normalize_or_zero();
+        normal * STEEPEST + side * (1.0 - STEEPEST * STEEPEST).sqrt()
     }
 
     /// Le groupe qui pèse le plus à cet endroit : un point n'est attaché qu'à un seul.
@@ -213,15 +348,8 @@ impl<'a> Patch<'a> {
     }
 
     fn look(&self, scene: &Scene, skin: &Skin, weights: Vec3) -> Option<Look> {
-        let uv = Self::mix(weights, self.uvs);
-        let read = |map: &Option<Map>, read: fn(&Texture, Vec2, [Wrap; 2], f32) -> Vec4| {
-            map.as_ref().map(|map| {
-                let texture = &scene.textures[map.texture];
-                let zoom = map.turn.determinant().abs().sqrt();
-                let width = self.stride * zoom * texture.size().max_element();
-                read(texture, map.turn * uv + map.shift, map.wrap, width)
-            })
-        };
+        let read =
+            |map: &Option<Map>, read| map.as_ref().map(|map| self.read(scene, map, weights, read));
         let mut color = skin.color * read(&skin.color_map, Texture::color).unwrap_or(Vec4::ONE);
         if !scene.colors.is_empty() {
             let colors = self.face.corners.map(|corner| scene.colors[corner.position as usize]);
@@ -255,45 +383,135 @@ impl<'a> Patch<'a> {
     }
 }
 
-/// Matières du modèle obtenu. Celles d'un fichier varient d'un endroit à l'autre quand elles
-/// viennent d'une image : elles sont ramenées à quelques niveaux.
-#[derive(Default)]
-struct Palette {
-    materials: Vec<Material>,
-    known: BTreeMap<(u32, [u8; 3]), u8>,
+/// Aspect ramené à des paliers : matière d'origine, rugosité, métal et lumière émise.
+type Shade = (u32, [u8; 3]);
+
+fn shade(light: &Light) -> Shade {
+    let unit = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    // Quatre paliers par doublement de l'intensité.
+    let emission = ((1.0 + light.emission).log2() * 4.0).ceil().min(63.0) as u8;
+    (light.skin, [unit(light.roughness), unit(light.metallic), emission])
 }
 
-impl Palette {
-    fn index(&mut self, source: u32, skin: &Skin, look: &Look) -> u8 {
-        let light = [
-            (look.roughness.clamp(0.0, 1.0) * ROUGHNESS_LEVELS).round() as u8,
-            (look.metallic.clamp(0.0, 1.0) * METALLIC_LEVELS).round() as u8,
-            // Quatre niveaux par doublement de l'intensité.
-            ((1.0 + look.emission).log2() * 4.0).ceil().min(50.0) as u8,
-        ];
-        if let Some(index) = self.known.get(&(source, light)) {
-            return *index;
+/// Aspects proches d'une même matière, et leur moyenne.
+struct Blend {
+    mean: Vec3,
+    weight: f32,
+    shades: Vec<Shade>,
+}
+
+impl Blend {
+    /// Ce que coûte la fusion : plus il y a de points et plus leur aspect change, plus elle se voit.
+    fn cost(&self, other: &Self) -> f32 {
+        // Une surface éteinte ne partage pas la matière d'une surface qui éclaire.
+        if (self.mean.z > 0.0) != (other.mean.z > 0.0) {
+            return f32::INFINITY;
         }
-        let index = if self.materials.len() < MAX_MATERIALS {
-            self.materials.push(Material {
-                roughness: f32::from(light[0]) / ROUGHNESS_LEVELS,
-                metallic: f32::from(light[1]) / METALLIC_LEVELS,
-                emission: (f32::from(light[2]) / 4.0).exp2() - 1.0,
-                ..skin.material.clone()
-            });
-            (self.materials.len() - 1) as u8
-        } else {
-            self.nearest(source, light)
-        };
-        self.known.insert((source, light), index);
-        index
+        let shared = self.weight * other.weight / (self.weight + other.weight);
+        self.mean.distance_squared(other.mean) * shared
     }
 
-    fn nearest(&self, source: u32, light: [u8; 3]) -> u8 {
-        let gap = |key: &(u32, [u8; 3])| {
-            let gaps = key.1.iter().zip(light).map(|(a, b)| u32::from(a.abs_diff(b)));
-            u32::from(key.0 != source) * 1000 + gaps.sum::<u32>()
-        };
-        self.known.iter().min_by_key(|(key, _)| gap(key)).map_or(0, |(_, index)| *index)
+    fn merge(&mut self, other: Self) {
+        let weight = self.weight + other.weight;
+        self.mean = (self.mean * self.weight + other.mean * other.weight) / weight;
+        self.weight = weight;
+        self.shades.extend(other.shades);
     }
+}
+
+/// Regroupe les aspects en au plus `most` matières, sans jamais mélanger deux matières d'origine.
+fn blend(uses: &BTreeMap<Shade, u32>, most: usize) -> BTreeMap<u32, Vec<Blend>> {
+    let mut blends: BTreeMap<u32, Vec<Blend>> = BTreeMap::new();
+    for steps in SHADES {
+        let mut groups: BTreeMap<Shade, Blend> = BTreeMap::new();
+        for ((skin, light), count) in uses {
+            let mean = Vec3::from(light.map(f32::from)) / Vec3::new(255.0, 255.0, 16.0);
+            let step = (mean * Vec3::new(steps[0], steps[1], 16.0)).round();
+            let own = Blend { mean, weight: *count as f32, shades: vec![(*skin, *light)] };
+            match groups.entry((*skin, step.to_array().map(|value| value as u8))) {
+                Entry::Vacant(place) => drop(place.insert(own)),
+                Entry::Occupied(mut group) => group.get_mut().merge(own),
+            }
+        }
+        let is_enough = groups.len() <= MANY_SHADES;
+        blends.clear();
+        for ((skin, _), group) in groups {
+            blends.entry(skin).or_default().push(group);
+        }
+        if is_enough {
+            break;
+        }
+    }
+
+    let mut count: usize = blends.values().map(Vec::len).sum();
+    while count > most {
+        let pairs = blends.iter().flat_map(|(skin, blends)| {
+            (1..blends.len())
+                .flat_map(move |b| (0..b).map(move |a| (*skin, a, b, blends[a].cost(&blends[b]))))
+        });
+        let Some((skin, a, b, cost)) = pairs.min_by(|x, y| x.3.total_cmp(&y.3)) else {
+            break;
+        };
+        if cost == f32::INFINITY {
+            break;
+        }
+        if let Some(blends) = blends.get_mut(&skin) {
+            let other = blends.swap_remove(b);
+            blends[a].merge(other);
+        }
+        count -= 1;
+    }
+    blends
+}
+
+/// Crée les matières du modèle et les distribue aux points. Quand un fichier règle la lumière par
+/// une image, elle varie d'un point à l'autre : les aspects proches partagent une matière.
+fn share_materials(skins: &[Skin], lights: &[Light], dots: &mut [Dot]) -> Vec<Material> {
+    let mut uses: BTreeMap<Shade, u32> = BTreeMap::new();
+    for light in lights {
+        *uses.entry(shade(light)).or_default() += 1;
+    }
+    let mut materials: Vec<Material> = Vec::new();
+    let mut index_of: HashMap<Shade, u8> = HashMap::new();
+    for (skin, mut blends) in blend(&uses, MANY_MATERIALS) {
+        blends.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        let source = &skins[skin as usize].material;
+        for (rank, blend) in blends.into_iter().enumerate() {
+            let material = Material {
+                name: match rank {
+                    0 => source.name.clone(),
+                    _ => tidy_name(Some(&format!("{} {}", source.name, rank + 1)), String::new),
+                },
+                roughness: blend.mean.x,
+                metallic: blend.mean.y,
+                emission: (blend.mean.z * 4.0).exp2() - 1.0,
+                ..source.clone()
+            };
+            let index = if materials.len() < MAX_MATERIALS {
+                materials.push(material);
+                materials.len() - 1
+            } else {
+                closest(&materials, &material)
+            };
+            index_of.extend(blend.shades.iter().map(|shade| (*shade, index as u8)));
+        }
+    }
+    for (dot, light) in dots.iter_mut().zip(lights) {
+        dot.material = index_of[&shade(light)];
+    }
+    materials
+}
+
+/// Un fichier peut avoir plus de matières que le format n'en permet.
+fn closest(materials: &[Material], wanted: &Material) -> usize {
+    let gap = |material: &Material| {
+        let kind = f32::from(u8::from(material.lit != wanted.lit))
+            + f32::from(u8::from(material.solid != wanted.solid));
+        kind * 4.0
+            + (material.roughness - wanted.roughness).abs()
+            + (material.metallic - wanted.metallic).abs()
+            + (material.emission - wanted.emission).abs().min(4.0)
+    };
+    let gaps = materials.iter().map(gap).enumerate();
+    gaps.min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |(index, _)| index)
 }

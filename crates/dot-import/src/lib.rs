@@ -12,6 +12,7 @@ mod gltf_schema;
 mod obj;
 mod picture;
 mod ply;
+mod shape;
 mod surface;
 mod texture;
 mod voxels;
@@ -25,6 +26,7 @@ use glam::{Affine3A, Quat, Vec3};
 
 pub use error::{ImportError, Result};
 pub use ply::export_ply;
+pub use shape::read_shape;
 
 /// Quantité de points à produire pour couvrir une surface.
 #[derive(Clone, Copy, Debug, PartialEq)]
