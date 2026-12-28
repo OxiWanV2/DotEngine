@@ -16,10 +16,19 @@ Merci d'indiquer :
 - les étapes pour reproduire le problème ;
 - l'impact que vous estimez.
 
+## Modèle de menace
+
+Un jeu charge des contenus qu'il ne maîtrise pas : modèles téléchargés, mods, créations d'autres joueurs. DotEngine considère donc comme **non fiables** :
+
+- les fichiers de modèles ;
+- les matières programmables livrées avec un modèle ;
+- les fichiers passés aux importeurs.
+
 ## Périmètre
 
 Sont notamment considérés comme des failles :
 
-- un fichier de modèle qui provoque un plantage, une corruption mémoire ou une consommation de ressources non bornée ;
+- un fichier qui provoque un plantage, une corruption mémoire ou une consommation de ressources non bornée ;
+- une matière programmable qui sort de son bac à sable, lit ou écrit un fichier, accède au réseau ou dépasse ses limites de calcul ;
 - une exécution de code à partir d'un fichier ou d'une donnée réseau ;
 - une écriture ou une lecture de fichier en dehors des chemins attendus.

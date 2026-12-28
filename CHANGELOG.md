@@ -9,3 +9,5 @@ Tant que DotEngine est en Early Access, les versions portent le suffixe `-ea` et
 ### Ajouté
 
 - Création du dépôt et passage du projet en Early Access.
+- Architecture du rendu : hiérarchie de points, éclairage par pixel, matières génératives, mode grille.
+- Feuille de route en trois axes : rendu, création, runtime.
