@@ -1,0 +1,14 @@
+// Croûte refroidie sur roche en fusion.
+let plate = edges(warp(p * 1.4, 0.35))
+let heat = smoothstep(0.16, 0.0, plate)
+let crust = noise(p * 8, 4)
+
+color = ramp(crust, #14100f, #2b2422, #453a36)
+height = 0.09 * smoothstep(0.0, 0.3, plate) + 0.02 * crust
+roughness = 0.9
+
+layer heat {
+    color = ramp(heat, #7a1406, #e8480c, #ffc24a)
+    emission = 9 * heat
+    roughness = 0.6
+}

@@ -1,0 +1,20 @@
+// Mur de briques appareillées, joints en creux.
+let u = mix(p.x, p.z, step(0.5, abs(n.x)))
+let row = floor(p.y * 6)
+let shift = 0.5 * mod(row, 2)
+let column = floor(u * 2.4 + shift)
+let fx = abs(fract(u * 2.4 + shift) - 0.5) * 2
+let fy = abs(fract(p.y * 6) - 0.5) * 2
+let joint = max(smoothstep(0.93, 0.97, fx), smoothstep(0.82, 0.9, fy))
+let tone = patches(vec(column, row, 0) + 0.5)
+let wear = noise(p * 9, 4)
+
+color = ramp(tone, #6e2f22, #8f4130, #a9573f, #7d3b2d) * (0.75 + 0.5 * wear)
+height = 0.012 * wear
+roughness = 0.88
+
+layer joint {
+    color = mix(#8f887c, #b5ada0, noise(p * 22, 2))
+    height = -0.025
+    roughness = 0.98
+}

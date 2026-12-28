@@ -1,0 +1,13 @@
+// Roche fissurée, avec un peu de lichen sur les parties exposées.
+let grain = noise(warp(p * 1.6, 0.35), 5)
+let crack = smoothstep(0.0, 0.12, edges(warp(p * 1.1, 0.25)))
+let fine = noise(p * 14, 3)
+
+color = ramp(grain, #4a4640, #6e675d, #8d8577, #a59d8c) * (0.72 + 0.28 * crack) * (0.86 + 0.28 * fine)
+height = 0.09 * (grain - 0.5) - 0.05 * (1 - crack) + 0.012 * fine
+roughness = 0.92
+
+layer smoothstep(0.62, 0.7, noise(p * 2.3 + 7, 3)) * smoothstep(0.6, 0.2, slope) {
+    color = ramp(fine, #6f7748, #a0a562)
+    height = height + 0.006 * fine
+}

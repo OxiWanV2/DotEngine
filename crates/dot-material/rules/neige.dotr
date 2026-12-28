@@ -1,0 +1,9 @@
+// Neige soufflée, avec quelques cristaux brillants.
+let drift = noise(warp(p * 0.7, 0.3), 4)
+let crust = noise(p * 11, 3)
+let sparkle = step(0.985, random)
+
+color = mix(#dfe8f2, #ffffff, 0.6 * drift + 0.4 * crust)
+height = 0.1 * drift + 0.01 * crust
+roughness = mix(0.75, 0.15, sparkle)
+translucency = 0.25

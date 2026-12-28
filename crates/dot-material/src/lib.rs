@@ -1,0 +1,15 @@
+//! Matières décrites par des règles : un langage restreint et borné, évalué à l'identique sur le
+//! processeur et sur le GPU.
+
+mod bake;
+mod compile;
+mod error;
+pub mod library;
+mod program;
+mod range;
+mod token;
+
+pub use bake::{Baked, Rule, bake};
+pub use compile::{Defaults, MAX_COST, MAX_SOURCE};
+pub use error::{MaterialError, Result, RuleError};
+pub use program::{Instruction, MAX_INSTRUCTIONS, Painted, Program, REGISTERS, Site, wgsl_opcodes};

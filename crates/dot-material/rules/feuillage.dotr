@@ -1,0 +1,7 @@
+// Feuilles serrées : chaque point est une feuille.
+let clump = noise(p * 2.2, 3)
+
+color = ramp(0.65 * clump + 0.35 * random, #1f3d14, #38611e, #5b8a2c, #8fb046)
+size = 0.75 + 0.6 * random
+roughness = 0.7
+translucency = 0.6

@@ -1,0 +1,14 @@
+// Terre battue semée de petits cailloux.
+let clod = noise(p * 5, 4)
+let stone = 1 - smoothstep(0.18, 0.3, cells(p * 6))
+let tone = patches(p * 6)
+
+color = ramp(clod, #3f2f20, #5d4630, #7b6145, #92785a)
+height = 0.035 * clod
+roughness = 0.97
+
+layer stone * step(0.55, tone) {
+    color = mix(#7d766b, #a89f90, tone) * (0.85 + 0.3 * noise(p * 30, 2))
+    height = 0.05
+    roughness = 0.8
+}
