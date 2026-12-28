@@ -13,6 +13,7 @@ use crate::hud::Hud;
 use crate::input::Input;
 use crate::models::ModelInfo;
 use crate::particles::Particles;
+use crate::solid::Solid;
 use crate::world::World;
 
 /// Un jeu : son état, et ce qu'il fait à chaque pas et à chaque image.
@@ -147,6 +148,26 @@ impl Engine {
         Ok(id)
     }
 
+    /// Comme `load`, avec la forme solide du modèle, tirée de ses points.
+    pub fn load_solid(&mut self, file: impl AsRef<Path>) -> Result<(ModelId, Solid)> {
+        let file = file.as_ref();
+        let known = self.world.models.known(file);
+        if let Some(id) = known
+            && let Some(solid) = self.world.models.solid(id)
+        {
+            return Ok((id, solid.clone()));
+        }
+        let model = self.world.models.read(file)?;
+        let id = match known {
+            Some(id) => id,
+            None => self.renderer.add_model(&model)?,
+        };
+        let solid = Solid::of(&model);
+        self.world.models.insert(id, &model, Some(file));
+        self.world.models.keep_solid(id, solid.clone());
+        Ok((id, solid))
+    }
+
     /// Ajoute un modèle fabriqué par le jeu.
     pub fn add_model(&mut self, model: &Model) -> Result<ModelId> {
         let id = self.renderer.add_model(model)?;
@@ -174,6 +195,13 @@ impl Engine {
     pub fn cut(&mut self) {
         self.is_cut = true;
         self.renderer.cut();
+    }
+
+    pub(crate) fn begin<G: Game>(&mut self) -> std::result::Result<G, Failure> {
+        let game = G::start(self)?;
+        // Les solides du décor doivent exister dès le premier pas.
+        self.world.step(0.0);
+        Ok(game)
     }
 
     pub(crate) fn step<G: Game>(&mut self, game: &mut G) {

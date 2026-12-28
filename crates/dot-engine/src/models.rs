@@ -6,6 +6,7 @@ use dot_format::{Bounds, Clip, Grid, Group, Limits, Model, ModelFile};
 use dot_render::ModelId;
 
 use crate::error::{EngineError, Result};
+use crate::solid::Solid;
 
 /// Ce que le moteur garde d'un modèle une fois ses points envoyés au GPU.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +44,7 @@ pub struct Models {
     folder: PathBuf,
     loaded: HashMap<ModelId, Arc<ModelInfo>>,
     files: HashMap<PathBuf, ModelId>,
+    solids: HashMap<ModelId, Solid>,
 }
 
 impl Models {
@@ -65,8 +67,17 @@ impl Models {
         }
     }
 
+    pub(crate) fn solid(&self, id: ModelId) -> Option<&Solid> {
+        self.solids.get(&id)
+    }
+
+    pub(crate) fn keep_solid(&mut self, id: ModelId, solid: Solid) {
+        self.solids.insert(id, solid);
+    }
+
     pub(crate) fn remove(&mut self, id: ModelId) {
         self.loaded.remove(&id);
+        self.solids.remove(&id);
         self.files.retain(|_, known| *known != id);
     }
 

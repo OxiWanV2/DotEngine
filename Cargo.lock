@@ -410,6 +410,7 @@ version = "0.1.0-ea.1"
 dependencies = [
  "dot-core",
  "dot-format",
+ "dot-physics",
  "dot-render",
  "gilrs",
  "glam",
@@ -452,6 +453,16 @@ dependencies = [
  "glam",
  "rayon",
  "thiserror 2.0.27",
+]
+
+[[package]]
+name = "dot-physics"
+version = "0.1.0-ea.1"
+dependencies = [
+ "dot-core",
+ "dot-format",
+ "glam",
+ "rayon",
 ]
 
 [[package]]

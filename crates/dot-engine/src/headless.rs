@@ -26,7 +26,7 @@ impl<G: Game> Headless<G> {
     pub fn start_on(gpu: &Gpu, config: Config) -> Result<Self, Failure> {
         let canvas = Canvas::new(gpu, config.size.0.max(1), config.size.1.max(1));
         let mut engine = Engine::new(gpu, Canvas::FORMAT, &config);
-        let game = G::start(&mut engine)?;
+        let game = engine.begin::<G>()?;
         Ok(Self { engine, game, canvas, rate: config.rate.max(1) })
     }
 
