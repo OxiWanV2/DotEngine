@@ -13,8 +13,12 @@ keywords = ["gamedev", "engine", "points", "rendering", "wgpu"]
 categories = ["game-engines", "graphics", "rendering"]
 
 [workspace.dependencies]
+dot-format = { path = "crates/dot-format", version = "0.1.0-ea.1" }
+
 bytemuck = { version = "1.25", features = ["derive"] }
 crc32fast = "1.5"
+glam = { version = "0.34", features = ["bytemuck"] }
+rayon = "1.12"
 thiserror = "2"
 
 [workspace.lints.rust]
