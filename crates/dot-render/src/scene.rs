@@ -1,0 +1,63 @@
+use std::sync::Arc;
+
+use dot_core::Transform;
+use glam::{Affine3A, DVec3, Vec3};
+
+use crate::camera::Camera;
+
+/// Modèle envoyé au GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ModelId {
+    pub(crate) index: u32,
+    pub(crate) generation: u32,
+}
+
+/// Matrices des groupes d'un modèle animé, à l'image courante et à la précédente.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pose {
+    pub now: Vec<Affine3A>,
+    pub past: Vec<Affine3A>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Instance {
+    pub model: ModelId,
+    pub transform: Transform,
+    /// Placement à l'image précédente, pour que le lissage temporel suive le mouvement.
+    pub past: Transform,
+    pub pose: Option<Arc<Pose>>,
+    /// Multiplie la couleur des points.
+    pub tint: [u8; 3],
+    pub seed: u32,
+}
+
+impl Instance {
+    pub fn new(model: ModelId, transform: Transform) -> Self {
+        Self { model, transform, past: transform, pose: None, tint: [255; 3], seed: 0 }
+    }
+}
+
+/// Point libre, sans modèle : particules, effets, interface dans le monde.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FreeDot {
+    pub position: DVec3,
+    pub velocity: Vec3,
+    pub size: f32,
+    pub color: [u8; 3],
+    pub normal: Option<Vec3>,
+    pub look: Look,
+}
+
+/// Aspect d'un point libre, à créer avec `Renderer::add_look`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Look(pub(crate) u32);
+
+/// Tout ce qu'il faut pour afficher une image.
+#[derive(Clone, Debug, Default)]
+pub struct Scene {
+    pub camera: Camera,
+    pub instances: Vec<Instance>,
+    pub dots: Vec<FreeDot>,
+    /// Temps en secondes, qui fait vivre le vent et l'eau.
+    pub time: f64,
+}

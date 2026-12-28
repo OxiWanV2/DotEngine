@@ -13,13 +13,18 @@ keywords = ["gamedev", "engine", "points", "rendering", "wgpu"]
 categories = ["game-engines", "graphics", "rendering"]
 
 [workspace.dependencies]
+dot-core = { path = "crates/dot-core", version = "0.1.0-ea.1" }
 dot-format = { path = "crates/dot-format", version = "0.1.0-ea.1" }
 
 bytemuck = { version = "1.25", features = ["derive"] }
 crc32fast = "1.5"
 glam = { version = "0.34", features = ["bytemuck"] }
+log = "0.4"
+png = "0.18"
+pollster = "1.0"
 rayon = "1.12"
 thiserror = "2"
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
