@@ -3,6 +3,8 @@ use std::collections::HashSet;
 use dot_format::{Dot, Grid, Model, Shape};
 use glam::{IVec3, Vec3};
 
+use crate::grid::cell_at;
+
 /// Cases occupées d'un modèle sur grille.
 #[derive(Clone, Debug)]
 pub struct Occupancy {
@@ -25,7 +27,7 @@ impl Occupancy {
     }
 
     pub fn cell_of(&self, point: Vec3) -> IVec3 {
-        ((point - self.origin) / self.cell).floor().as_ivec3()
+        cell_at((point - self.origin) / self.cell)
     }
 
     pub fn centre_of(&self, cell: IVec3) -> Vec3 {

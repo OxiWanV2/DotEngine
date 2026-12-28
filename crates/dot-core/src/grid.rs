@@ -9,6 +9,12 @@ pub(crate) fn same_surface(a: Vec3, b: Vec3) -> bool {
     a.dot(b) >= SAME_SURFACE * a.length() * b.length()
 }
 
+/// Case d'un point exprimé en nombre de cases, assez loin des bornes des entiers pour que ses
+/// voisines existent toujours.
+pub(crate) fn cell_at(point: Vec3) -> IVec3 {
+    point.floor().clamp(Vec3::splat(-1.0e9), Vec3::splat(1.0e9)).as_ivec3()
+}
+
 pub(crate) fn hash_cell(cell: IVec3) -> usize {
     let mut hash = (cell.x as u32 as u64).wrapping_mul(0x9e37_79b1_85eb_ca87);
     hash = (hash ^ cell.y as u32 as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
@@ -85,9 +91,8 @@ impl PoissonSet {
     /// l'ensemble.
     pub fn is_free(&self, point: Vec3, normal: Vec3, reach: f32) -> bool {
         let scaled = point / self.radius;
-        let cell = scaled.floor();
-        let inside = scaled - cell;
-        let cell = cell.as_ivec3();
+        let inside = scaled - scaled.floor();
+        let cell = cell_at(scaled);
         let reach = reach.min(self.radius);
         let limit = reach * reach;
         let span = limit / (self.radius * self.radius);
@@ -115,7 +120,7 @@ impl PoissonSet {
     }
 
     fn cell_of(&self, point: Vec3) -> IVec3 {
-        (point / self.radius).floor().as_ivec3()
+        cell_at(point / self.radius)
     }
 
     fn slot_index(&self, cell: IVec3) -> usize {

@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used)]
 
+use dot_core::grid::PoissonSet;
 use dot_core::noise::{cells, fbm, noise};
 use dot_core::rng::Rng;
 use dot_core::voxel::{Occupancy, voxel_model};
 use dot_core::{PointIndex, Primitive, cell_radii, estimate_normals};
-use dot_format::Dot;
+use dot_format::{Dot, Grid};
 use glam::{IVec3, Vec2, Vec3};
 
 const PRIMITIVES: [Primitive; 7] = [
@@ -190,4 +191,15 @@ fn les_voxels_connaissent_leurs_faces_visibles() {
     let top = occupancy.exposure(IVec3::new(2, 4, 2)).unwrap();
     assert!(top.distance(Vec3::Y) < 1.0e-5);
     assert_eq!(occupancy.cell_of(occupancy.centre_of(IVec3::new(-3, 1, 7))), IVec3::new(-3, 1, 7));
+}
+
+#[test]
+fn un_point_tres_lointain_a_quand_meme_des_voisines() {
+    let far = Vec3::new(1.0e30, -1.0e30, f32::MAX);
+    let mut set = PoissonSet::new(1.0e-3, 4);
+    assert!(set.is_free(far, Vec3::ZERO, 1.0e-3));
+    set.insert(far, Vec3::ZERO);
+    assert!(!set.is_free(far, Vec3::ZERO, 1.0e-3));
+    let occupancy = Occupancy::new(Grid { origin: [0.0; 3], cell: 1.0e-3 });
+    assert!(!occupancy.is_buried(occupancy.cell_of(far)));
 }
