@@ -177,3 +177,47 @@ fn les_lampes_et_le_texte_suivent_les_objets() {
     let after = brightest(&play.shoot().unwrap());
     assert!(before < 110 && after > 210, "{before} puis {after}");
 }
+
+/// Une caisse lue dans un fichier, lâchée sur une dalle.
+struct Dropping {
+    load: ObjectId,
+    shocks: usize,
+}
+
+static ASSETS: LazyLock<std::path::PathBuf> = LazyLock::new(|| {
+    let folder = std::env::temp_dir().join(format!("dotengine-caisse-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let dots = Primitive::Cuboid { size: Vec3::ONE }.sample(0.03, RED, 1);
+    let model = Model::from_dots(dots);
+    model.save(folder.join("caisse.dotm")).unwrap();
+    folder
+});
+
+impl Game for Dropping {
+    fn start(engine: &mut Engine) -> Result<Self, Failure> {
+        let (model, solid) = engine.load_solid("caisse.dotm")?;
+        assert_eq!(engine.load_solid("caisse.dotm")?, (model, solid.clone()));
+        assert_eq!(engine.load("caisse.dotm")?, model);
+        let slab = Solid::cuboid(Vec3::new(20.0, 1.0, 20.0));
+        engine.world.spawn(Object::default().solid(slab));
+        let place = Transform::at(DVec3::Y * 4.0).rotated(Quat::from_rotation_x(0.2));
+        let load = Object::new(model, place).solid(solid).body(Body::default());
+        Ok(Self { load: engine.world.spawn(load), shocks: 0 })
+    }
+
+    fn step(&mut self, engine: &mut Engine) {
+        self.shocks += engine.world.space.shocks().iter().filter(|shock| shock.speed > 5.0).count();
+    }
+}
+
+#[test]
+fn une_caisse_en_fichier_tombe_et_se_pose() {
+    let Some(gpu) = GPU.as_ref() else { return };
+    let config = Config { assets: ASSETS.clone(), ..config() };
+    let mut play = Headless::<Dropping>::start_on(gpu, config).unwrap();
+    std::fs::remove_dir_all(&*ASSETS).unwrap();
+    play.play(3.0);
+    let place = play.engine.world.place(play.game.load);
+    assert!((place.position.y - 1.0).abs() < 0.02, "{place:?}");
+    assert_eq!(play.game.shocks, 1);
+}

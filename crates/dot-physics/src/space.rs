@@ -114,6 +114,16 @@ pub struct Hit {
     pub distance: f32,
 }
 
+/// Deux solides qui viennent de se heurter, dont au moins un corps libre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shock {
+    pub a: ColliderId,
+    pub b: ColliderId,
+    pub point: DVec3,
+    /// Vitesse à laquelle ils se rapprochaient.
+    pub speed: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Home {
     Still,
@@ -323,12 +333,20 @@ impl Space {
         }
     }
 
-    /// Fait pousser par un personnage les corps contre lesquels il marche. `strength` est sa force
-    /// en newtons.
-    pub fn shove(&mut self, walker: &Walker, strength: f32, delta: f32) {
+    pub(crate) fn shove(&mut self, walker: &Walker, delta: f32) {
         let mut bodies = std::mem::take(&mut self.bodies);
-        bodies.shove(self, walker, strength, delta);
+        bodies.shove(self, walker, delta);
         self.bodies = bodies;
+    }
+
+    /// Corps déplacés ou endormis par le dernier pas.
+    pub fn moved(&self) -> &[ColliderId] {
+        &self.bodies.moved
+    }
+
+    /// Chocs du dernier pas, pour un bruit, une poussière ou des dégâts.
+    pub fn shocks(&self) -> &[Shock] {
+        &self.bodies.shocks
     }
 
     /// Avance les corps libres d'un pas, à appeler entre `start_step` et `end_step`, une fois le

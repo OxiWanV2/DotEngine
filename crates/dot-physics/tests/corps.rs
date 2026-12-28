@@ -79,6 +79,26 @@ fn la_chute_libre_suit_la_physique() {
 }
 
 #[test]
+fn un_choc_est_signale_une_fois_avec_sa_vitesse() {
+    let mut scene = Scene::on_flat_ground();
+    let floor = scene.fix(Shape::cuboid(Vec3::ONE), at(9.0, 0.0, 0.0));
+    let balls = [0.0, 4.0]
+        .map(|x| scene.drop(Shape::Ball { radius: 0.5 }, at(x, 5.5, 0.0), Body::default()));
+    let mut shocks = Vec::new();
+    for _ in 0..180 {
+        scene.step();
+        shocks.extend_from_slice(scene.space.shocks());
+    }
+    assert_eq!(shocks.len(), 2, "{shocks:?}");
+    let expected = (2.0f32 * 9.81 * 5.0).sqrt();
+    for shock in &shocks {
+        assert!(balls.contains(&shock.a) && shock.b != floor);
+        assert!((shock.speed - expected).abs() < 0.4, "{shock:?} au lieu de {expected}");
+        assert!(shock.point.y.abs() < 0.2, "{shock:?}");
+    }
+}
+
+#[test]
 fn chaque_forme_se_pose_a_plat_puis_s_endort_sur_chaque_sol() {
     let size = Vec3::new(1.0, 0.6, 0.8);
     let bodies = [
@@ -392,10 +412,9 @@ fn un_personnage_pousse_une_caisse_legere_mais_pas_une_lourde() {
     for (mass, moves) in [(20.0, true), (5000.0, false)] {
         let mut scene = Scene::on_flat_ground();
         let id = scene.drop(Shape::cuboid(Vec3::ONE), at(2.0, 0.5, 0.0), Body::with_mass(mass));
-        let mut walker = Walker::at(DVec3::ZERO);
+        let mut walker = Walker { wish: Vec3::X * 3.0, strength: 600.0, ..Walker::at(DVec3::ZERO) };
         for _ in 0..180 {
-            walker.step(&scene.space, Vec3::X * 3.0, TICK);
-            scene.space.shove(&walker, 600.0, TICK);
+            walker.step(&mut scene.space, TICK);
             scene.step();
         }
         let moved = scene.place(id).position.x - 2.0;

@@ -27,6 +27,10 @@ pub struct Walker {
     /// Point au sol, entre les pieds.
     pub position: DVec3,
     pub velocity: Vec3,
+    /// Vitesse voulue, dont seule la partie horizontale est suivie.
+    pub wish: Vec3,
+    /// Force avec laquelle il pousse les corps contre lesquels il marche, en newtons.
+    pub strength: f32,
     pub radius: f32,
     pub height: f32,
     /// Hauteur de la plus haute marche franchie sans sauter.
@@ -39,6 +43,12 @@ pub struct Walker {
     pub grip: f32,
     pub steering: f32,
     pub filter: Filter,
+    pub footing: Footing,
+}
+
+/// Ce qu'un personnage retient d'un pas à l'autre.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Footing {
     support: Option<Support>,
     /// Temps passé en l'air.
     aloft: f32,
@@ -53,6 +63,8 @@ impl Default for Walker {
         Self {
             position: DVec3::ZERO,
             velocity: Vec3::ZERO,
+            wish: Vec3::ZERO,
+            strength: 300.0,
             radius: 0.3,
             height: 1.75,
             stair: 0.35,
@@ -61,9 +73,7 @@ impl Default for Walker {
             grip: 60.0,
             steering: 20.0,
             filter: Filter::default(),
-            support: None,
-            aloft: 0.0,
-            pressed: Vec::new(),
+            footing: Footing::default(),
         }
     }
 }
@@ -74,47 +84,53 @@ impl Walker {
     }
 
     pub fn support(&self) -> Option<Support> {
-        self.support
+        self.footing.support
     }
 
     pub(crate) fn pressed(&self) -> &[Pressed] {
-        &self.pressed
+        &self.footing.pressed
     }
 
     pub fn is_grounded(&self) -> bool {
-        self.support.is_some()
+        self.footing.support.is_some()
     }
 
     /// Saute jusqu'à la hauteur donnée. Rend faux si les pieds ne touchent rien.
     pub fn jump(&mut self, height: f32) -> bool {
-        let can_jump = self.support.is_some() || (self.aloft < GRACE && self.velocity.y <= 0.0);
+        let can_jump = self.footing.support.is_some()
+            || (self.footing.aloft < GRACE && self.velocity.y <= 0.0);
         if can_jump {
             self.velocity.y = (2.0 * self.gravity * height).sqrt();
-            self.support = None;
-            self.aloft = GRACE;
+            self.footing.support = None;
+            self.footing.aloft = GRACE;
         }
         can_jump
     }
 
-    /// Avance d'un pas. Seule la partie horizontale de la vitesse voulue est suivie.
-    pub fn step(&mut self, space: &Space, wish: Vec3, delta: f32) {
-        if let Some(support) = self.support {
+    /// Avance d'un pas, puis pousse les corps rencontrés.
+    pub fn step(&mut self, space: &mut Space, delta: f32) {
+        self.advance(space, delta);
+        space.shove(self, delta);
+    }
+
+    fn advance(&mut self, space: &Space, delta: f32) {
+        if let Some(support) = self.footing.support {
             self.position += space.carry(support.collider, self.position).as_dvec3();
         }
-        let wish = Vec3::new(wish.x, 0.0, wish.z);
+        let wish = Vec3::new(self.wish.x, 0.0, self.wish.z);
         let flat = Vec3::new(self.velocity.x, 0.0, self.velocity.z);
-        let agility = if self.support.is_some() { self.grip } else { self.steering };
+        let agility = if self.footing.support.is_some() { self.grip } else { self.steering };
         let flat = flat + (wish - flat).clamp_length_max(agility * delta);
         self.velocity = Vec3::new(flat.x, self.velocity.y, flat.z);
 
         let mover = self.mover(space);
-        self.pressed.clear();
-        if self.support.is_some() {
+        self.footing.pressed.clear();
+        if self.footing.support.is_some() {
             let moved = mover.walk(self.position, flat * delta);
             self.position = moved.position;
             self.lean(&moved.walls, wish);
             self.velocity.y = 0.0;
-            self.support = mover.land(&mut self.position, self.stair);
+            self.footing.support = mover.land(&mut self.position, self.stair);
         } else {
             let fall = self.velocity.y;
             self.velocity.y -= self.gravity * delta;
@@ -124,10 +140,11 @@ impl Walker {
             self.lean(&moved.walls, wish);
             if let Some(ground) = moved.ground.filter(|_| self.velocity.y <= 0.0) {
                 self.velocity.y = 0.0;
-                self.support = Some(ground);
+                self.footing.support = Some(ground);
             }
         }
-        self.aloft = if self.support.is_some() { 0.0 } else { self.aloft + delta };
+        self.footing.aloft =
+            if self.footing.support.is_some() { 0.0 } else { self.footing.aloft + delta };
     }
 
     fn mover<'a>(&self, space: &'a Space) -> Mover<'a> {
@@ -139,7 +156,7 @@ impl Walker {
             steepest: self.slope.to_radians().cos(),
             stair: self.stair,
             feet: self.position.y,
-            edge: if self.support.is_some() { ROLLING } else { LANDING },
+            edge: if self.footing.support.is_some() { ROLLING } else { LANDING },
         }
     }
 
@@ -148,8 +165,8 @@ impl Walker {
         for wall in walls {
             self.velocity -= wall.way * self.velocity.dot(wall.way).min(0.0);
             let into = wish.dot(wall.way);
-            if into < 0.0 && self.pressed.iter().all(|pressed| pressed.0 != wall.collider) {
-                self.pressed.push((wall.collider, wall.point, wall.way * into));
+            if into < 0.0 && self.footing.pressed.iter().all(|pressed| pressed.0 != wall.collider) {
+                self.footing.pressed.push((wall.collider, wall.point, wall.way * into));
             }
         }
     }

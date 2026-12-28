@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use crate::manifold::{Build, Meeting, meet, thin};
 use crate::shape::Shape;
 use crate::solver::{Contact, HELD, Motion, solve};
-use crate::space::{Collider, ColliderId, Filter, Space};
+use crate::space::{Collider, ColliderId, Filter, Shock, Space};
 use crate::walker::Walker;
 
 /// Écart, en part de l'épaisseur du corps puis en unités, en deçà duquel il est jugé immobile, et
@@ -20,6 +20,8 @@ const DOZING: f32 = 0.5;
 /// Vitesse à partir de laquelle un corps réveille tout ce qu'il approche. Plus lent, il ne
 /// réveille que ce qu'il porte.
 const LIVELY: f32 = 0.5;
+/// Vitesse d'approche à partir de laquelle un contact est un choc.
+const SHOCKING: f32 = 0.6;
 /// Rotation la plus rapide, en radians par seconde.
 const FASTEST_SPIN: f32 = 80.0;
 /// Résistance d'une boule au roulement, en part de son rayon et du frottement.
@@ -97,6 +99,8 @@ pub(crate) struct Bodies {
     /// Corps endormis dont l'appui a glissé.
     unsettled: Vec<ColliderId>,
     gravity: Vec3,
+    pub moved: Vec<ColliderId>,
+    pub shocks: Vec<Shock>,
 }
 
 /// Deux solides assez proches pour se toucher pendant le pas. Le second est libre et éveillé si
@@ -216,12 +220,12 @@ impl Bodies {
         entry.wake();
     }
 
-    pub fn shove(&mut self, space: &Space, walker: &Walker, strength: f32, delta: f32) {
+    pub fn shove(&mut self, space: &Space, walker: &Walker, delta: f32) {
         for (id, point, way) in walker.pressed() {
             if let (Some(body), Some(collider)) = (self.get(*id), space.get(*id)) {
                 let toward = way.normalize_or_zero();
                 let missing = way.length() - body.velocity.dot(toward);
-                let impulse = (missing * body.mass).clamp(0.0, strength * delta);
+                let impulse = (missing * body.mass).clamp(0.0, walker.strength.max(0.0) * delta);
                 if impulse > 0.0 {
                     let place = collider.place;
                     self.push(*id, &place, *point, toward * impulse);
@@ -254,6 +258,7 @@ impl Bodies {
             .collect();
         solve(&mut motions, &mut contacts, space.gravity, delta);
         self.remember(&contacts);
+        self.listen(space, &contacts);
         let dozed = self.settle(space, &motions, delta);
         let up = -space.gravity.normalize_or_zero();
         for contact in contacts.iter().filter(|contact| contact.push > 0.0) {
@@ -397,6 +402,7 @@ impl Bodies {
                 brake: old.map_or(Vec3::ZERO, |old| old.brake),
                 hardest: 0.0,
                 approach: 0.0,
+                is_new: old.is_none_or(|old| old.push <= 0.0),
                 key: (entry.id, pair.other),
                 mark: meeting.mark,
             });
@@ -419,9 +425,31 @@ impl Bodies {
         }
     }
 
+    /// Relève le choc le plus fort de chaque paire.
+    fn listen(&mut self, space: &Space, contacts: &[Contact]) {
+        self.shocks.clear();
+        for group in contacts.chunk_by(|a, b| a.key == b.key) {
+            let struck = group.iter().filter(|contact| contact.is_new && contact.hardest > 0.0);
+            let Some(hardest) = struck.min_by(|a, b| a.approach.total_cmp(&b.approach)) else {
+                continue;
+            };
+            let entry = &self.entries[hardest.a];
+            let place = space.get(entry.id).map(|collider| collider.place);
+            if let Some(place) = place.filter(|_| hardest.approach < -SHOCKING) {
+                self.shocks.push(Shock {
+                    a: hardest.key.0,
+                    b: hardest.key.1,
+                    point: entry.build.centre_in(&place) + hardest.arm_a.as_dvec3(),
+                    speed: -hardest.approach,
+                });
+            }
+        }
+    }
+
     /// Déplace les corps et endort les plus calmes. Rend vrai pour ceux qui viennent de s'endormir.
     fn settle(&mut self, space: &mut Space, motions: &[Motion], delta: f32) -> Vec<bool> {
         let mut dozed = vec![false; self.entries.len()];
+        self.moved.clear();
         for ((entry, motion), dozed) in self.entries.iter_mut().zip(motions).zip(&mut dozed) {
             let Some(collider) = space.get(entry.id).filter(|_| !entry.is_asleep) else {
                 continue;
@@ -439,6 +467,7 @@ impl Bodies {
             entry.body.velocity = motion.velocity;
             entry.body.spin = motion.spin.clamp_length_max(FASTEST_SPIN);
             let place = Transform { position, rotation, ..place };
+            self.moved.push(entry.id);
             let has_strayed = entry.has_strayed(&place);
             if has_strayed {
                 self.unsettled.append(&mut entry.riders);

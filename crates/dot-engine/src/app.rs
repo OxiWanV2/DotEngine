@@ -72,7 +72,7 @@ impl<G: Game> Live<G> {
         let mut engine = Engine::new(&screen.gpu, screen.config.format, config);
         engine.window.size = screen.size();
         let applied = engine.window.clone();
-        let game = G::start(&mut engine)?;
+        let game = engine.begin::<G>()?;
         Ok(Self {
             engine,
             game,

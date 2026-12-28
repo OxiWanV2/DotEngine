@@ -13,6 +13,7 @@ mod models;
 #[cfg(feature = "gamepad")]
 mod pads;
 mod particles;
+mod solid;
 mod world;
 
 pub use animator::Animator;
@@ -26,19 +27,21 @@ pub use hud::{Anchor, Hud, Style};
 pub use input::{Action, Button, Control, Input, Key, Pad, Side};
 pub use models::ModelInfo;
 pub use particles::{Effect, EffectId, Particles};
-pub use world::{Object, ObjectId, World};
+pub use solid::Solid;
+pub use world::{Impact, Object, ObjectId, World};
 
-pub use {dot_core as core, dot_format as format, dot_render as render};
+pub use {dot_core as core, dot_format as format, dot_physics as physics, dot_render as render};
 
 /// Ce dont presque tous les jeux ont besoin.
 pub mod prelude {
     pub use dot_core::{Joint, Primitive, Transform};
     pub use dot_format::{Dot, Material, Model, Shape};
+    pub use dot_physics::{Blocks, Body, Filter, Walker};
     pub use dot_render::{Camera, Environment, Fog, Grade, Lamp, ModelId, Projection, Sky, Sun};
     pub use glam::{DVec3, IVec3, Quat, Vec2, Vec3};
 
     pub use crate::{
         Anchor, Button, Config, Effect, EffectId, Engine, Failure, Game, Headless, Key, Object,
-        ObjectId, Pad, Side, Style, run,
+        ObjectId, Pad, Side, Solid, Style, run,
     };
 }

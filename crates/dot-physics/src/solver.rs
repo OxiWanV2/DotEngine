@@ -64,6 +64,8 @@ pub(crate) struct Contact {
     pub brake: Vec3,
     pub hardest: f32,
     pub approach: f32,
+    /// Vrai si les deux solides ne se pressaient pas à cet endroit au pas précédent.
+    pub is_new: bool,
     pub key: (ColliderId, ColliderId),
     pub mark: u32,
 }

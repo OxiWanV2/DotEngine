@@ -29,9 +29,10 @@ fn floors() -> Vec<(&'static str, Shape, Transform)> {
     ]
 }
 
-fn walk(walker: &mut Walker, space: &Space, wish: Vec3, seconds: f32) {
+fn walk(walker: &mut Walker, space: &mut Space, wish: Vec3, seconds: f32) {
+    walker.wish = wish;
     for _ in 0..(seconds / TICK).round() as u32 {
-        walker.step(space, wish, TICK);
+        walker.step(space, TICK);
     }
 }
 
@@ -42,13 +43,14 @@ fn on_tombe_puis_on_marche_sur_tous_les_sols() {
         space.add(Collider::new(shape, place));
         let mut walker = Walker::at(DVec3::new(0.1, 2.0, 0.2));
         assert!(!walker.is_grounded());
-        walk(&mut walker, &space, Vec3::ZERO, 1.0);
+        walk(&mut walker, &mut space, Vec3::ZERO, 1.0);
         assert!(walker.is_grounded(), "{name}");
         assert!(walker.position.y.abs() < 0.01, "{name} : {}", walker.position);
         let start = walker.position;
         let (mut low, mut high) = (f64::MAX, f64::MIN);
         for _ in 0..90 {
-            walker.step(&space, Vec3::new(4.0, 0.0, 2.0), TICK);
+            walker.wish = Vec3::new(4.0, 0.0, 2.0);
+            walker.step(&mut space, TICK);
             assert!(walker.is_grounded(), "{name}");
             low = low.min(walker.position.y);
             high = high.max(walker.position.y);
@@ -69,7 +71,7 @@ fn un_mur_arrete_mais_laisse_glisser() {
             at(4.0, 2.0, 0.0),
         ));
         let mut walker = Walker::at(DVec3::new(0.0, 0.05, -1.0));
-        walk(&mut walker, &space, Vec3::new(5.0, 0.0, 0.8), 1.5);
+        walk(&mut walker, &mut space, Vec3::new(5.0, 0.0, 0.8), 1.5);
         assert!((walker.position.x - 1.7).abs() < 0.02, "{name} : {}", walker.position);
         assert!((walker.position.z - 0.2).abs() < 0.1, "{name} : {}", walker.position);
         assert!(walker.velocity.x.abs() < 0.2, "{name} : {}", walker.velocity);
@@ -101,10 +103,11 @@ fn un_escalier_se_monte_et_se_descend_sans_decoller() {
         space.add(Collider::new(Shape::Ground(Ground::new(0.1, |_| 0.0)), Transform::IDENTITY));
         space.add(Collider::new(solid, Transform::IDENTITY));
         let mut walker = Walker::at(DVec3::new(-1.0, 0.0, 1.8));
-        walk(&mut walker, &space, Vec3::ZERO, 0.2);
+        walk(&mut walker, &mut space, Vec3::ZERO, 0.2);
         let mut top = 0f64;
         for _ in 0..200 {
-            walker.step(&space, Vec3::X * 2.0, TICK);
+            walker.wish = Vec3::X * 2.0;
+            walker.step(&mut space, TICK);
             assert!(walker.is_grounded(), "{name} : {}", walker.position);
             top = top.max(walker.position.y);
         }
@@ -114,7 +117,7 @@ fn un_escalier_se_monte_et_se_descend_sans_decoller() {
         // Une marche trop haute reste un mur.
         let mut walker = Walker::at(DVec3::new(-1.0, 0.0, 1.8));
         walker.stair = 0.2;
-        walk(&mut walker, &space, Vec3::X * 2.0, 2.0);
+        walk(&mut walker, &mut space, Vec3::X * 2.0, 2.0);
         assert!(walker.position.x.abs() < 0.05, "{name} : {}", walker.position);
     }
 }
@@ -143,11 +146,11 @@ fn une_pente_douce_se_gravit_et_une_raide_repousse() {
         let height = move |p: DVec2| p.x.max(0.0) * slope;
         space.add(Collider::new(Shape::Ground(Ground::new(0.05, height)), Transform::IDENTITY));
         let mut walker = Walker::at(DVec3::new(-1.0, 0.0, 0.0));
-        walk(&mut walker, &space, Vec3::X * 3.0, 2.0);
+        walk(&mut walker, &mut space, Vec3::X * 3.0, 2.0);
         assert_eq!(walker.position.x > 4.0, climbs, "{degrees} : {}", walker.position);
         if climbs {
             let rest = walker.position;
-            walk(&mut walker, &space, Vec3::ZERO, 2.0);
+            walk(&mut walker, &mut space, Vec3::ZERO, 2.0);
             assert!((walker.position - rest).as_vec3().length() < 0.15, "{degrees}");
         } else {
             assert!(walker.position.x < 0.4, "{}", walker.position);
@@ -160,20 +163,21 @@ fn un_saut_atteint_la_hauteur_demandee_et_s_arrete_au_plafond() {
     let mut space = Space::default();
     space.add(Collider::new(Shape::cuboid(Vec3::new(10.0, 1.0, 10.0)), at(0.0, -0.5, 0.0)));
     let mut walker = Walker::at(DVec3::ZERO);
-    walk(&mut walker, &space, Vec3::ZERO, 0.1);
-    let leap = |walker: &mut Walker, space: &Space| {
+    walk(&mut walker, &mut space, Vec3::ZERO, 0.1);
+    let leap = |walker: &mut Walker, space: &mut Space| {
         assert!(walker.jump(1.2) && !walker.jump(1.2));
         let mut top = 0f64;
         for _ in 0..90 {
-            walker.step(space, Vec3::ZERO, TICK);
+            walker.wish = Vec3::ZERO;
+            walker.step(space, TICK);
             top = top.max(walker.position.y);
         }
         assert!(walker.is_grounded());
         top
     };
-    assert!((leap(&mut walker, &space) - 1.2).abs() < 0.02);
+    assert!((leap(&mut walker, &mut space) - 1.2).abs() < 0.02);
     space.add(Collider::new(Shape::cuboid(Vec3::new(10.0, 1.0, 10.0)), at(0.0, 2.75, 0.0)));
-    assert!((leap(&mut walker, &space) - 0.5).abs() < 0.02);
+    assert!((leap(&mut walker, &mut space) - 0.5).abs() < 0.02);
 }
 
 #[test]
@@ -182,7 +186,7 @@ fn une_plateforme_emporte_ce_qu_elle_porte() {
     let shape = Shape::cuboid(Vec3::new(4.0, 0.4, 4.0));
     let lift = space.add(Collider::new(shape, at(0.0, -0.2, 0.0)));
     let mut walker = Walker::at(DVec3::new(1.0, 0.0, 0.0));
-    walk(&mut walker, &space, Vec3::ZERO, 0.1);
+    walk(&mut walker, &mut space, Vec3::ZERO, 0.1);
     let mut time = 0.0;
     for _ in 0..240 {
         time += f64::from(TICK);
@@ -190,7 +194,8 @@ fn une_plateforme_emporte_ce_qu_elle_porte() {
         space.start_step();
         space.move_to(lift, at(time * 1.5, -0.2 + (time * 2.0).sin(), 0.0).rotated(turn));
         space.end_step();
-        walker.step(&space, Vec3::ZERO, TICK);
+        walker.wish = Vec3::ZERO;
+        walker.step(&mut space, TICK);
         assert!(walker.is_grounded(), "{time}");
         let place = space.get(lift).unwrap().place;
         let held = place.inverse_apply(walker.position);
@@ -217,7 +222,8 @@ fn rien_ne_se_traverse_meme_a_grande_vitesse() {
     (walker.grip, walker.steering) = (1.0e4, 1.0e4);
     for _ in 0..2000 {
         let wish = rng.direction() * rng.range(5.0, 90.0);
-        walker.step(&space, wish, TICK);
+        walker.wish = wish;
+        walker.step(&mut space, TICK);
         if rng.unit() < 0.05 {
             walker.jump(0.8);
         }

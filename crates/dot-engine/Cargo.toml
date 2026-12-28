@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 dot-core.workspace = true
 dot-format.workspace = true
+dot-physics.workspace = true
 dot-render.workspace = true
 gilrs = { workspace = true, optional = true }
 glam.workspace = true

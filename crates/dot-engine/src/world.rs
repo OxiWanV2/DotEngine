@@ -3,18 +3,43 @@ use std::sync::Arc;
 
 use dot_core::Transform;
 use dot_core::rng::hash;
+use dot_physics::{Blocks, Body, ColliderId, Filter, Shape, Space, Walker};
 use dot_render::{Instance, Lamp, ModelId, Pose};
-use glam::{Affine3A, Quat, Vec3};
+use glam::{Affine3A, DVec3, Quat, Vec3};
 use rayon::prelude::*;
 
 use crate::animator::Animator;
 use crate::models::{ModelInfo, Models};
+use crate::solid::Solid;
 
 /// Désigne un objet. Une fois l'objet retiré, son identifiant ne désigne plus jamais rien.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ObjectId {
     index: u32,
     generation: u32,
+}
+
+impl ObjectId {
+    /// Numéro porté par le solide de l'objet. Zéro désigne un solide sans objet.
+    fn owner(self) -> u64 {
+        (u64::from(self.generation) << 32 | u64::from(self.index)).wrapping_add(1)
+    }
+
+    fn of_owner(owner: u64) -> Option<Self> {
+        let number = owner.checked_sub(1)?;
+        Some(Self { index: number as u32, generation: (number >> 32) as u32 })
+    }
+}
+
+/// Premier solide rencontré par un rayon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Impact {
+    /// Rien si le solide n'appartient à aucun objet.
+    pub object: Option<ObjectId>,
+    pub point: DVec3,
+    /// Direction qui sort du solide.
+    pub normal: Vec3,
+    pub distance: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +57,12 @@ pub struct Object {
     /// Lampe portée par l'objet, placée dans son repère.
     pub lamp: Option<Lamp>,
     pub animator: Animator,
+    pub solid: Option<Solid>,
+    /// Laisse un objet solide et sans parent tomber, rouler et se faire pousser.
+    pub body: Option<Body>,
+    /// Fait de l'objet un personnage, dont l'origine est entre les pieds. Il faut `wish` pour le
+    /// faire marcher.
+    pub walker: Option<Walker>,
 }
 
 impl Default for Object {
@@ -45,6 +76,9 @@ impl Default for Object {
             seed: 0,
             lamp: None,
             animator: Animator::default(),
+            solid: None,
+            body: None,
+            walker: None,
         }
     }
 }
@@ -63,12 +97,37 @@ impl Object {
         self.tint = tint;
         self
     }
+
+    pub fn solid(mut self, solid: Solid) -> Self {
+        self.solid = Some(solid);
+        self
+    }
+
+    pub fn body(mut self, body: Body) -> Self {
+        self.body = Some(body);
+        self
+    }
+
+    pub fn walker(mut self, walker: Walker) -> Self {
+        self.walker = Some(walker);
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Parent {
     index: u32,
     group: Option<u16>,
+}
+
+/// Solide tenu par un objet, et derniers réglages accordés avec lui : ce qui en diffère a été
+/// changé par le jeu.
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    id: ColliderId,
+    place: Transform,
+    offset: Vec3,
+    body: Option<Body>,
 }
 
 #[derive(Debug)]
@@ -81,6 +140,7 @@ struct Entry {
     now: Transform,
     is_shown: bool,
     instance: Option<u32>,
+    hold: Option<Hold>,
     /// Modifié depuis le dernier pas.
     is_stale: bool,
     /// À montrer directement à sa place, sans glisser depuis la précédente.
@@ -88,6 +148,13 @@ struct Entry {
 }
 
 impl Entry {
+    fn know_body(&mut self, body: Option<Body>) {
+        self.object.body = body;
+        if let Some(hold) = &mut self.hold {
+            hold.body = body;
+        }
+    }
+
     fn shown(&self, blend: f32) -> Transform {
         if self.before == self.now { self.now } else { self.before.lerp(&self.now, blend) }
     }
@@ -99,6 +166,7 @@ struct Slot {
     entry: Option<Box<Entry>>,
     is_awake: bool,
     is_lit: bool,
+    is_walking: bool,
 }
 
 /// Objets de la scène.
@@ -107,11 +175,15 @@ struct Slot {
 /// sont recalculés.
 #[derive(Debug, Default)]
 pub struct World {
+    /// Solides du monde. Ceux des objets suivent tout seuls à la fin de chaque pas ; un jeu peut y
+    /// ajouter les siens.
+    pub space: Space,
     pub(crate) models: Models,
     slots: Vec<Slot>,
     free: Vec<u32>,
     awake: Vec<u32>,
     lit: Vec<u32>,
+    walkers: Vec<u32>,
     levels: Vec<Vec<u32>>,
     pub(crate) instances: Vec<Instance>,
     owners: Vec<u32>,
@@ -139,6 +211,7 @@ impl World {
             now: place,
             is_shown,
             instance: None,
+            hold: None,
             is_stale: true,
             is_snapped: true,
         }));
@@ -173,6 +246,9 @@ impl World {
                 self.free.push(index);
                 if let Some(instance) = entry.instance {
                     self.drop_instance(instance);
+                }
+                if let Some(hold) = entry.hold {
+                    self.space.remove(hold.id);
                 }
             }
         }
@@ -278,6 +354,63 @@ impl World {
         }
     }
 
+    /// Solide d'un objet dans l'espace, par exemple pour qu'une recherche l'ignore.
+    pub fn collider(&self, id: ObjectId) -> Option<ColliderId> {
+        self.entry(id)?.hold.map(|hold| hold.id)
+    }
+
+    pub fn object_of(&self, collider: ColliderId) -> Option<ObjectId> {
+        let id = ObjectId::of_owner(self.space.get(collider)?.owner)?;
+        (self.collider(id) == Some(collider)).then_some(id)
+    }
+
+    /// Premier solide sur le chemin d'un rayon.
+    pub fn raycast(
+        &self,
+        origin: DVec3,
+        direction: Vec3,
+        reach: f32,
+        filter: &Filter,
+    ) -> Option<Impact> {
+        let hit = self.space.raycast(origin, direction, reach, filter)?;
+        Some(Impact {
+            object: self.object_of(hit.collider),
+            point: hit.point,
+            normal: hit.normal,
+            distance: hit.distance,
+        })
+    }
+
+    /// Donne un choc à un corps, en un point du monde.
+    pub fn push(&mut self, id: ObjectId, point: DVec3, impulse: Vec3) {
+        if let Some(collider) = self.solidify(id) {
+            self.space.push(collider, point, impulse);
+            let body = self.space.body(collider).copied();
+            if let Some(entry) = self.entry_mut(id) {
+                entry.know_body(body);
+            }
+        }
+    }
+
+    /// Modifie les cases d'un objet dont le solide est une grille.
+    pub fn edit_blocks(&mut self, id: ObjectId, edit: impl FnOnce(&mut Blocks)) {
+        let Some(collider) = self.solidify(id) else {
+            return;
+        };
+        // Avec une seconde référence sur la forme, toutes ses cases seraient copiées.
+        let empty = Arc::new(Shape::Ball { radius: 0.0 });
+        let solid = self.entry_mut(id).and_then(|entry| entry.object.solid.as_mut());
+        if let Some(solid) = solid {
+            solid.shape = empty;
+        }
+        self.space.edit_blocks(collider, edit);
+        let shape = self.space.get(collider).map(|collider| collider.shape.clone());
+        let solid = self.entry_mut(id).and_then(|entry| entry.object.solid.as_mut());
+        if let (Some(solid), Some(shape)) = (solid, shape) {
+            solid.shape = shape;
+        }
+    }
+
     fn entry(&self, id: ObjectId) -> Option<&Entry> {
         let slot = self.slots.get(id.index as usize)?;
         slot.entry.as_deref().filter(|_| slot.generation == id.generation)
@@ -374,8 +507,24 @@ impl World {
         base.then(&entry.object.transform)
     }
 
-    /// Fait avancer les animations et fige le placement de chaque objet pour ce pas.
+    /// Fait avancer les animations, les corps et les personnages, et fige le placement de chaque
+    /// objet pour ce pas.
     pub(crate) fn step(&mut self, delta: f32) {
+        self.space.start_step();
+        self.place_all(delta);
+        self.space.simulate(delta);
+        for collider in self.space.moved().to_vec() {
+            self.follow(collider);
+        }
+        if delta > 0.0 {
+            let mut walkers = std::mem::take(&mut self.walkers);
+            walkers.retain(|index| self.walk(*index, delta));
+            self.walkers = walkers;
+        }
+        self.space.end_step();
+    }
+
+    fn place_all(&mut self, delta: f32) {
         let mut levels = std::mem::take(&mut self.levels);
         for index in std::mem::take(&mut self.awake) {
             match &self.slots[index as usize].entry {
@@ -387,7 +536,9 @@ impl World {
         while depth < levels.len() {
             for index in std::mem::take(&mut levels[depth]) {
                 self.awake.push(index);
-                if self.step_object(index, delta) {
+                let is_leading = self.step_object(index, delta);
+                self.settle_solid(index);
+                if is_leading {
                     let entry = self.slots[index as usize].entry.as_mut();
                     let children = entry.map(|entry| std::mem::take(&mut entry.children));
                     let children = children.unwrap_or_default();
@@ -433,6 +584,126 @@ impl World {
         entry.is_stale = false;
         self.slots[index as usize].entry = Some(entry);
         follows
+    }
+
+    /// Accorde tout de suite le solide d'un objet avec ses réglages actuels.
+    fn solidify(&mut self, id: ObjectId) -> Option<ColliderId> {
+        let place = self.place(id);
+        let entry = self.entry_mut(id)?;
+        entry.now = place;
+        self.settle_solid(id.index);
+        self.collider(id)
+    }
+
+    fn settle_solid(&mut self, index: u32) {
+        let owner = self.id_of(index).owner();
+        let slot = &mut self.slots[index as usize];
+        let Some(entry) = &mut slot.entry else {
+            return;
+        };
+        if entry.object.walker.is_some() && !std::mem::replace(&mut slot.is_walking, true) {
+            self.walkers.push(index);
+        }
+        let place = entry.now;
+        let is_sound = place.position.is_finite()
+            && place.rotation.is_finite()
+            && place.scale.is_finite()
+            && place.scale > 0.0;
+        let Some(solid) = entry.object.solid.as_ref().filter(|_| is_sound) else {
+            if let Some(hold) = entry.hold.take() {
+                self.space.remove(hold.id);
+            }
+            return;
+        };
+        let body = entry.object.body.filter(|_| entry.parent.is_none());
+        let hold = entry.hold.filter(|hold| self.space.get(hold.id).is_some());
+        let id = match hold {
+            None => self.space.add(solid.placed(&place, owner)),
+            Some(hold) => {
+                let is_same = hold.offset == solid.offset
+                    && self.space.get(hold.id).is_some_and(|known| solid.matches(known));
+                // Une téléportation n'emporte pas ce qui repose dessus.
+                let is_abrupt = entry.is_snapped || body.is_some();
+                if !is_same || (hold.place != place && is_abrupt) {
+                    self.space.change(hold.id, |known| *known = solid.placed(&place, owner));
+                } else if hold.place != place {
+                    self.space.move_to(hold.id, solid.placed(&place, owner).place);
+                }
+                hold.id
+            }
+        };
+        let is_known = hold.is_some_and(|hold| hold.body == body);
+        entry.hold = Some(Hold { id, place, offset: solid.offset, body });
+        if !is_known {
+            self.space.set_body(id, body);
+        }
+    }
+
+    /// Replace un objet là où son corps est arrivé.
+    fn follow(&mut self, collider: ColliderId) {
+        let place = self.space.get(collider).map(|collider| collider.place);
+        let body = self.space.body(collider).copied();
+        if let (Some(id), Some(place)) = (self.object_of(collider), place)
+            && let Some(entry) = self.entry_mut(id)
+        {
+            entry.know_body(body);
+            let place = entry.object.solid.as_ref().map_or(place, |solid| solid.bearer(&place));
+            if let Some(hold) = &mut entry.hold {
+                hold.place = place;
+            }
+            self.relocate(id.index, place);
+        }
+    }
+
+    /// Rend vrai tant que l'objet est un personnage.
+    fn walk(&mut self, index: u32, delta: f32) -> bool {
+        let slot = &mut self.slots[index as usize];
+        let entry = slot.entry.as_mut();
+        let found = entry.and_then(|entry| Some((entry.object.walker.take()?, entry)));
+        let Some((mut walker, entry)) = found else {
+            slot.is_walking = false;
+            return false;
+        };
+        let place = entry.now;
+        let is_free = entry.parent.is_none();
+        if is_free {
+            walker.position = place.position;
+            walker.filter.ignored = entry.hold.map(|hold| hold.id).or(walker.filter.ignored);
+            walker.step(&mut self.space, delta);
+        }
+        let position = walker.position;
+        entry.object.walker = Some(walker);
+        if is_free && position != place.position {
+            self.relocate(index, Transform { position, ..place });
+            self.settle_solid(index);
+        }
+        true
+    }
+
+    /// Déplace un objet sans parent en cours de pas, avec tout ce qu'il porte.
+    fn relocate(&mut self, index: u32, place: Transform) {
+        let Some(entry) = &mut self.slots[index as usize].entry else {
+            return;
+        };
+        entry.object.transform = place;
+        if std::mem::replace(&mut entry.now, place) == place {
+            return;
+        }
+        let mut pending = entry.children.clone();
+        self.wake(index);
+        while let Some(index) = pending.pop() {
+            let Some(mut entry) = self.slots[index as usize].entry.take() else {
+                continue;
+            };
+            let parent = entry.parent.and_then(|link| Some((self.at(link.index)?, link.group)));
+            if let Some((parent, group)) = parent {
+                entry.now = self.stand_on(parent, parent.now, group, &entry);
+            }
+            pending.extend(&entry.children);
+            self.slots[index as usize].entry = Some(entry);
+            self.wake(index);
+            self.settle_solid(index);
+        }
     }
 
     /// Met à jour ce qui sera dessiné, `lag` secondes avant l'état du dernier pas.
@@ -578,10 +849,12 @@ mod tests {
 
     use dot_core::rng::Rng;
     use dot_core::{Joint, Transform};
-    use dot_format::{Group, Model};
-    use glam::{DVec3, Quat, Vec3};
+    use dot_format::{Grid, Group, Model};
+    use dot_physics::{Blocks, Body, Collider, Filter, Ground, Shape, Walker};
+    use glam::{DVec3, IVec3, Quat, Vec3};
 
     use super::{Object, ObjectId, World};
+    use crate::solid::Solid;
 
     fn empty(x: f64, y: f64, z: f64) -> Object {
         Object { transform: Transform::at(DVec3::new(x, y, z)), ..Object::default() }
@@ -692,6 +965,129 @@ mod tests {
         tick(&mut world);
         world.blend = 1.0;
         assert!(close(world.shown(tool).position, DVec3::new(5.0, 2.0, 0.0)));
+    }
+
+    fn grounded() -> World {
+        let mut world = World::default();
+        let ground = Shape::Ground(Ground::new(0.1, |_| 0.0));
+        world.space.add(Collider::new(ground, Transform::IDENTITY));
+        world
+    }
+
+    #[test]
+    fn un_corps_tombe_avec_ce_qu_il_porte_puis_ne_coute_plus_rien() {
+        let mut world = grounded();
+        let model = dot_render::ModelId::default();
+        let mut falling = Object::new(model, Transform::at(DVec3::Y * 2.0));
+        falling = falling.solid(Solid::cuboid(Vec3::ONE)).body(Body::default());
+        let id = world.spawn(falling);
+        let cargo = world.spawn_in(id, empty(0.0, 1.0, 0.0));
+        world.spawn_in(cargo, empty(0.0, 1.0, 0.0).solid(Solid::ball(0.2).sensor()));
+        (0..30).for_each(|_| tick(&mut world));
+        assert!(world[id].body.unwrap().velocity.y < -3.0);
+        assert_eq!(world.instances[0].transform, world.shown(id));
+        (0..200).for_each(|_| tick(&mut world));
+        assert!((world.place(id).position.y - 0.5).abs() < 0.01, "{:?}", world.place(id));
+        assert!((world.place(cargo).position.y - 1.5).abs() < 0.01);
+        assert_eq!(world[id].body.unwrap().velocity, Vec3::ZERO);
+        assert!(world.awake.is_empty() && world.space.moved().is_empty());
+
+        // Le jeu reprend la main : une vitesse donnée, puis une téléportation.
+        world[id].body.as_mut().unwrap().velocity = Vec3::Y * 8.0;
+        (0..20).for_each(|_| tick(&mut world));
+        assert!(world.place(id).position.y > 2.0);
+        world[id].transform.position = DVec3::new(50.0, 4.0, 0.0);
+        tick(&mut world);
+        assert!(world.place(id).position.distance(DVec3::new(50.0, 4.0, 0.0)) < 0.2);
+    }
+
+    #[test]
+    fn une_plateforme_emporte_sans_retard_ce_qu_elle_porte() {
+        let mut world = grounded();
+        let slab = Solid::cuboid(Vec3::new(6.0, 0.4, 6.0));
+        let lift = world.spawn(empty(0.0, 1.0, 0.0).solid(slab));
+        let load = Object { body: Some(Body::default()), ..empty(1.5, 1.7, 0.0) };
+        let load = world.spawn(load.solid(Solid::cuboid(Vec3::ONE)));
+        let walker = Object { walker: Some(Walker::default()), ..empty(-1.5, 1.2, 0.0) };
+        let hero = world.spawn(walker.solid(Solid::capsule(1.75, 0.3)));
+        (0..60).for_each(|_| tick(&mut world));
+        let gaps = |world: &World| {
+            [load, hero].map(|id| world.place(id).position - world.place(lift).position)
+        };
+        let before = gaps(&world);
+        for step in 0..180 {
+            let turn = f64::from(step) / 60.0;
+            world[lift].transform.position = DVec3::new(turn.sin(), 1.0 + turn * 0.5, 0.0);
+            tick(&mut world);
+            let hero = gaps(&world)[1];
+            assert!(hero.distance(before[1]) < 5.0e-3, "{step} : {hero} et {}", before[1]);
+        }
+        let after = gaps(&world);
+        assert!(after[0].distance(before[0]) < 0.05, "{} et {}", after[0], before[0]);
+        assert!(world[hero].walker.as_ref().unwrap().is_grounded());
+    }
+
+    #[test]
+    fn un_personnage_marche_et_pousse_une_caisse() {
+        let mut world = grounded();
+        let walker = Walker { wish: Vec3::X * 3.0, ..Walker::default() };
+        let hero = world.spawn(empty(0.0, 0.0, 0.0).walker(walker));
+        let load = Object { body: Some(Body::with_mass(5.0)), ..empty(2.0, 0.5, 0.0) };
+        let load = world.spawn(load.solid(Solid::cuboid(Vec3::ONE)));
+        (0..180).for_each(|_| tick(&mut world));
+        let (hero_x, load_x) = (world.place(hero).position.x, world.place(load).position.x);
+        assert!(hero_x > 4.0 && load_x - hero_x > 0.7, "{hero_x} et {load_x}");
+        world[hero].transform.position = DVec3::new(0.0, 0.0, 20.0);
+        tick(&mut world);
+        assert!(world.place(hero).position.z > 19.9);
+        world[hero].walker = None;
+        (0..3).for_each(|_| tick(&mut world));
+        assert!(world.walkers.is_empty());
+    }
+
+    #[test]
+    fn un_rayon_rend_l_objet_touche() {
+        let mut world = grounded();
+        let id = world.spawn(empty(5.0, 1.0, 0.0).solid(Solid::ball(0.5)));
+        let look = |world: &World| world.raycast(DVec3::Y, Vec3::X, 100.0, &Filter::default());
+        assert!(look(&world).is_none());
+        tick(&mut world);
+        let impact = look(&world).unwrap();
+        assert_eq!(impact.object, Some(id));
+        assert!((impact.distance - 4.5).abs() < 1.0e-3 && impact.normal.x < -0.99);
+        let below = world.raycast(DVec3::Y, Vec3::NEG_Y, 10.0, &Filter::default()).unwrap();
+        assert_eq!(below.object, None);
+        world[id].solid.as_mut().unwrap().offset.y = 1.0;
+        tick(&mut world);
+        assert!(look(&world).is_none());
+        world[id].solid.as_mut().unwrap().offset.y = 0.0;
+        tick(&mut world);
+        assert!(look(&world).is_some());
+        world.remove(id);
+        assert!(look(&world).is_none());
+    }
+
+    #[test]
+    fn un_objet_a_peine_cree_se_pousse_et_se_creuse() {
+        let mut world = World::default();
+        world.space.gravity = Vec3::ZERO;
+        let mut blocks = Blocks::new(Grid { cell: 1.0, origin: [0.0; 3] });
+        (0..3).for_each(|x| blocks.set(IVec3::new(x, 0, 0), true));
+        let row = Object { body: Some(Body::default()), ..Object::default() };
+        let row = world.spawn(row.solid(Solid::new(Shape::Blocks(blocks))));
+        world.push(row, DVec3::new(1.5, 0.5, 0.5), Vec3::Z * 2.0);
+        assert_eq!(world[row].body.unwrap().velocity, Vec3::Z * 2.0);
+        world.edit_blocks(row, |blocks| blocks.set(IVec3::ZERO, false));
+        let hits = |world: &World, x: f64| {
+            let from = world.place(row).position + DVec3::new(x, 5.0, 0.5);
+            world.raycast(from, Vec3::NEG_Y, 9.0, &Filter::default()).is_some()
+        };
+        assert!(!hits(&world, 0.5) && hits(&world, 1.5));
+        (0..60).for_each(|_| tick(&mut world));
+        assert!((world.place(row).position.z - 2.0).abs() < 0.1, "{:?}", world.place(row));
+        assert!(!hits(&world, 0.5) && hits(&world, 1.5));
+        let Shape::Blocks(blocks) = &*world[row].solid.as_ref().unwrap().shape else { panic!() };
+        assert!(!blocks.is_filled(IVec3::ZERO) && blocks.is_filled(IVec3::X));
     }
 
     #[test]

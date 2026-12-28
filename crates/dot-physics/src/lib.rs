@@ -19,5 +19,5 @@ pub use bodies::Body;
 pub use ground::Ground;
 pub use shape::Shape;
 pub use shell::Shell;
-pub use space::{Collider, ColliderId, Filter, Hit, Space, Touch};
-pub use walker::{Support, Walker};
+pub use space::{Collider, ColliderId, Filter, Hit, Shock, Space, Touch};
+pub use walker::{Footing, Support, Walker};
