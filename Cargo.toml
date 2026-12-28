@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0-ea.1"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+authors = ["DotEngine contributors"]
+repository = "https://github.com/OxiWanV2/DotEngine"
+keywords = ["gamedev", "engine", "points", "rendering", "wgpu"]
+categories = ["game-engines", "graphics", "rendering"]
+
+[workspace.dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+crc32fast = "1.5"
+thiserror = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

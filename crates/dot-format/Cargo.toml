@@ -1,0 +1,19 @@
+[package]
+name = "dot-format"
+description = "Lecture et écriture de DOTM, le format de modèle de DotEngine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+crc32fast.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
