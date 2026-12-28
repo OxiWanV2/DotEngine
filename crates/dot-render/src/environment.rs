@@ -66,6 +66,12 @@ pub struct Lamp {
     pub cone: Option<(Vec3, f32)>,
 }
 
+impl Default for Lamp {
+    fn default() -> Self {
+        Self { position: DVec3::ZERO, color: Vec3::ONE, intensity: 1.0, reach: 8.0, cone: None }
+    }
+}
+
 /// Ciel, soleil, brouillard et lumière ambiante d'une scène.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Environment {

@@ -1,0 +1,248 @@
+use std::path::{Path, PathBuf};
+
+use dot_format::Model;
+use dot_render::wgpu::{TextureFormat, TextureView};
+use dot_render::{
+    Camera, Environment, FreeDot, Gpu, Grade, Lamp, ModelId, Projection, Renderer, Scene, Settings,
+};
+use glam::Vec2;
+
+use crate::clock::Clock;
+use crate::error::{Failure, Result};
+use crate::hud::Hud;
+use crate::input::Input;
+use crate::models::ModelInfo;
+use crate::particles::Particles;
+use crate::world::World;
+
+/// Un jeu : son état, et ce qu'il fait à chaque pas et à chaque image.
+pub trait Game: Sized {
+    fn start(engine: &mut Engine) -> std::result::Result<Self, Failure>;
+
+    /// Fait avancer le jeu d'un pas de durée fixe : déplacements, règles, collisions.
+    fn step(&mut self, engine: &mut Engine);
+
+    /// Prépare une image, une fois les objets placés entre les deux derniers pas : interface,
+    /// regard à la souris.
+    fn frame(&mut self, _engine: &mut Engine) {}
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub title: String,
+    pub size: (u32, u32),
+    pub fullscreen: bool,
+    /// Attend l'écran avant chaque image : ni déchirure, ni travail inutile.
+    pub vsync: bool,
+    /// Pas de jeu par seconde.
+    pub rate: u32,
+    /// Dossier des ressources. Aucun modèle ne peut être lu ailleurs par son nom.
+    pub assets: PathBuf,
+    pub settings: Settings,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            title: "DotEngine".into(),
+            size: (1280, 720),
+            fullscreen: false,
+            vsync: true,
+            rate: 60,
+            assets: "assets".into(),
+            settings: Settings::default(),
+        }
+    }
+}
+
+/// Fenêtre d'un jeu. Les demandes sont appliquées entre deux images.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Window {
+    pub title: String,
+    pub fullscreen: bool,
+    /// Cache et retient le pointeur, pour un regard à la souris.
+    pub captures_mouse: bool,
+    pub(crate) size: (u32, u32),
+    pub(crate) focused: bool,
+    pub(crate) closing: bool,
+}
+
+impl Window {
+    /// Largeur et hauteur en pixels.
+    pub fn size(&self) -> Vec2 {
+        Vec2::new(self.size.0 as f32, self.size.1 as f32)
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    /// Ferme le jeu à la fin de l'image.
+    pub fn close(&mut self) {
+        self.closing = true;
+    }
+}
+
+/// Tout ce dont dispose un jeu.
+#[derive(Debug)]
+pub struct Engine {
+    pub input: Input,
+    pub clock: Clock,
+    pub world: World,
+    /// Déplacée dans `Game::step`, la caméra glisse d'un pas à l'autre comme les objets. Déplacée
+    /// dans `Game::frame`, elle est prise telle quelle.
+    pub camera: Camera,
+    pub environment: Environment,
+    pub grade: Grade,
+    pub lamps: Vec<Lamp>,
+    /// Points libres du jeu, affichés tant qu'ils restent dans la liste.
+    pub dots: Vec<FreeDot>,
+    pub particles: Particles,
+    pub hud: Hud,
+    pub window: Window,
+    pub renderer: Renderer,
+    scene: Scene,
+    cameras: Option<(Camera, Camera)>,
+    is_cut: bool,
+}
+
+impl Engine {
+    pub(crate) fn new(gpu: &Gpu, format: TextureFormat, config: &Config) -> Self {
+        let mut world = World::default();
+        world.models = crate::models::Models::new(config.assets.clone());
+        Self {
+            input: Input::default(),
+            clock: Clock::new(config.rate),
+            world,
+            camera: Camera::default(),
+            environment: Environment::default(),
+            grade: Grade::default(),
+            lamps: Vec::new(),
+            dots: Vec::new(),
+            particles: Particles::default(),
+            hud: Hud::default(),
+            window: Window {
+                title: config.title.clone(),
+                fullscreen: config.fullscreen,
+                size: config.size,
+                focused: true,
+                ..Window::default()
+            },
+            renderer: Renderer::new(gpu, format, config.settings),
+            scene: Scene::default(),
+            cameras: None,
+            is_cut: false,
+        }
+    }
+
+    /// Charge un modèle du dossier des ressources. Le même fichier n'est lu qu'une fois.
+    pub fn load(&mut self, file: impl AsRef<Path>) -> Result<ModelId> {
+        let file = file.as_ref();
+        if let Some(known) = self.world.models.known(file) {
+            return Ok(known);
+        }
+        let model = self.world.models.read(file)?;
+        let id = self.renderer.add_model(&model)?;
+        self.world.models.insert(id, &model, Some(file));
+        Ok(id)
+    }
+
+    /// Ajoute un modèle fabriqué par le jeu.
+    pub fn add_model(&mut self, model: &Model) -> Result<ModelId> {
+        let id = self.renderer.add_model(model)?;
+        self.world.models.insert(id, model, None);
+        Ok(id)
+    }
+
+    /// Libère un modèle. Les objets qui l'utilisent encore disparaissent de l'image.
+    pub fn remove_model(&mut self, id: ModelId) {
+        self.renderer.remove_model(id);
+        self.world.models.remove(id);
+    }
+
+    /// Groupes, animations et dimensions d'un modèle chargé.
+    pub fn model(&self, id: ModelId) -> Option<&ModelInfo> {
+        self.world.models.get(id).map(|info| &**info)
+    }
+
+    /// Caméra de l'image en cours.
+    pub fn shown_camera(&self) -> &Camera {
+        &self.scene.camera
+    }
+
+    /// À appeler quand la caméra change brusquement de place, pour qu'elle n'y glisse pas.
+    pub fn cut(&mut self) {
+        self.is_cut = true;
+        self.renderer.cut();
+    }
+
+    pub(crate) fn step<G: Game>(&mut self, game: &mut G) {
+        self.input.enter_step();
+        self.clock.enter_step();
+        game.step(self);
+        self.world.step(self.clock.delta());
+        self.clock.leave_step();
+        self.input.leave_step();
+        let last = self.cameras.filter(|_| !std::mem::take(&mut self.is_cut));
+        let before = last.map_or(self.camera, |(_, now)| now);
+        self.cameras = Some((before, self.camera));
+    }
+
+    /// Joue les pas dus depuis l'image précédente, puis prépare la suivante.
+    pub(crate) fn advance<G: Game>(&mut self, game: &mut G, elapsed: f64) {
+        for _ in 0..self.clock.advance(elapsed) {
+            self.step(game);
+        }
+        self.particles.advance(self.clock.delta() * self.clock.speed.max(0.0));
+
+        self.world.blend = self.clock.blend();
+        let placed = self.camera;
+        let glided =
+            self.cameras.map_or(placed, |(before, now)| glide(&before, &now, self.clock.blend()));
+        self.camera = glided;
+        self.hud.begin(self.window.size());
+        game.frame(self);
+        self.world.refresh(self.clock.lag());
+        self.input.leave_frame();
+        self.compose();
+        if self.camera == glided {
+            self.camera = placed;
+        } else {
+            self.cameras = Some((self.camera, self.camera));
+        }
+    }
+
+    fn compose(&mut self) {
+        let scene = &mut self.scene;
+        scene.camera = self.camera;
+        scene.environment = self.environment;
+        scene.grade = self.grade;
+        scene.time = self.clock.time();
+        scene.lamps.clone_from(&self.lamps);
+        self.world.gather_lamps(&mut scene.lamps);
+        scene.dots.clone_from(&self.dots);
+        self.particles.gather(&mut scene.dots);
+        std::mem::swap(&mut scene.marks, &mut self.hud.marks);
+    }
+
+    pub(crate) fn draw(&mut self, output: &TextureView, size: (u32, u32)) {
+        std::mem::swap(&mut self.scene.instances, &mut self.world.instances);
+        self.renderer.render(&self.scene, output, size);
+        std::mem::swap(&mut self.scene.instances, &mut self.world.instances);
+    }
+}
+
+/// Caméra entre deux pas.
+fn glide(before: &Camera, now: &Camera, blend: f32) -> Camera {
+    use Projection::{Flat, Perspective};
+    let mix = |a: f32, b: f32| a + (b - a) * blend;
+    let projection = match (before.projection, now.projection) {
+        (Perspective { fov: a, .. }, Perspective { fov: b, near }) => {
+            Perspective { fov: mix(a, b), near }
+        }
+        (Flat { height: a, .. }, Flat { height: b, reach }) => Flat { height: mix(a, b), reach },
+        _ => return *now,
+    };
+    let place = before.transform().lerp(&now.transform(), blend);
+    Camera { position: place.position, rotation: place.rotation, projection }
+}

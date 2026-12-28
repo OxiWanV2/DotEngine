@@ -8,7 +8,7 @@ use crate::environment::{Environment, Lamp};
 use crate::overlay::Mark;
 
 /// Modèle envoyé au GPU.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ModelId {
     pub(crate) index: u32,
     pub(crate) generation: u32,
