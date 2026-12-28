@@ -3,6 +3,7 @@ use std::collections::HashSet;
 
 use dot_format::{Channel, Clip, Group, Interpolation, Key, Track};
 use glam::{Mat2, Mat4, Quat, Vec2, Vec3, Vec4};
+use rayon::prelude::*;
 
 use crate::error::{ImportError, Result, check_limit, invalid};
 use crate::files::Folder;
@@ -161,13 +162,16 @@ impl Reader<'_> {
     }
 
     fn textures(&mut self, folder: &Folder) {
-        for (index, image) in self.file.images.iter().enumerate() {
+        let decoded = self.file.images.par_iter().map(|image| {
             let bytes = match (&image.uri, image.buffer_view) {
-                (Some(uri), _) => folder.read_uri(uri),
-                (None, Some(view)) => self.bytes_of(view, 0).map(<[u8]>::to_vec),
-                (None, None) => Err(invalid("contenu absent")),
+                (Some(uri), _) => Cow::Owned(folder.read_uri(uri)?),
+                (None, Some(view)) => Cow::Borrowed(self.bytes_of(view, 0)?),
+                (None, None) => return Err(invalid("contenu absent")),
             };
-            let texture = bytes.and_then(|bytes| Texture::decode(&bytes)).unwrap_or_else(|error| {
+            Texture::decode(&bytes)
+        });
+        for (index, texture) in decoded.collect::<Vec<_>>().into_iter().enumerate() {
+            let texture = texture.unwrap_or_else(|error| {
                 self.warnings.push(format!("image {} : {error}", index + 1));
                 Texture::white()
             });
@@ -221,6 +225,9 @@ impl Reader<'_> {
             skin.glow = Vec3::from(material.emissive_factor).max(Vec3::ZERO)
                 * strength.clamp(0.0, 10_000.0);
             skin.glow_map = map(&material.emissive_texture);
+            skin.relief_map = material.normal_texture.as_ref().and_then(|info| {
+                Some((self.map(&info.texture)?, info.scale.unwrap_or(1.0).clamp(0.0, 4.0)))
+            });
             skin.cutoff = match material.alpha_mode {
                 AlphaMode::Opaque => Some(f32::NEG_INFINITY),
                 AlphaMode::Mask => Some(material.alpha_cutoff.unwrap_or(0.5)),

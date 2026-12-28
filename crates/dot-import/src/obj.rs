@@ -147,7 +147,10 @@ impl Reader<'_> {
                 Some(index) => self.material = *index,
                 None => {
                     self.warnings.push(format!("matière « {} » introuvable", name()));
-                    self.material = 0;
+                    // Son nom suffit pour lui donner ensuite une règle ou une couleur.
+                    self.material = self.scene.skins.len() as u32;
+                    self.scene.skins.push(Skin::new(&tidy_name(Some(name()), || "matière".into())));
+                    self.materials.insert(name().to_owned(), self.material);
                 }
             },
             "mtllib" => match self.folder.read(name()) {
@@ -217,7 +220,8 @@ impl Reader<'_> {
                 self.materials.insert(name.to_owned(), index);
                 continue;
             }
-            let map = if keyword.starts_with("map_") { self.map(values) } else { None };
+            let is_map = keyword.starts_with("map_K") || *keyword == "norm";
+            let map = if is_map { self.map(values) } else { None };
             let Some(skin) = self.scene.skins[1..].last_mut() else {
                 continue;
             };
@@ -242,6 +246,7 @@ impl Reader<'_> {
                     skin.material.roughness = (2.0 / (shine + 2.0)).sqrt();
                 }
                 ("map_Kd", _) => skin.color_map = map,
+                ("norm" | "map_Kn", _) => skin.relief_map = map.map(|map| (map, 1.0)),
                 ("map_Ke", _) => {
                     skin.glow_map = map;
                     if skin.glow == Vec3::ZERO {

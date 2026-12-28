@@ -9,6 +9,7 @@ use dot_core::rng::Rng;
 use dot_format::{Dot, Limits, Model, Shape};
 use dot_import::{
     Density, ImportError, Kind, Options, Up, export_ply, import, import_as, import_bytes,
+    read_shape,
 };
 use glam::{IVec3, Vec3};
 use image::{ImageFormat, Luma, Rgba, RgbaImage};
@@ -680,6 +681,7 @@ fn skinned_gltf() -> String {
         "skins": [{{ "joints": [1, 2], "inverseBindMatrices": 4 }}],
         "materials": [{{
             "alphaMode": "MASK", "extensions": {{ "KHR_materials_unlit": {{}} }},
+            "normalTexture": {{ "index": 0, "scale": 0.5 }},
             "pbrMetallicRoughness": {{ "baseColorTexture": {{ "index": 0 }} }}
         }}],
         "textures": [{{ "source": 0, "sampler": 0 }}],
@@ -762,5 +764,59 @@ fn des_noeuds_qui_bouclent_sont_refuses() {
         assert!(text.contains(from), "{from}");
         let result = import_bytes(text.replace(from, to).as_bytes(), Kind::Gltf, &spaced(0.1));
         assert!(result.is_err(), "{to}");
+    }
+}
+
+#[test]
+fn un_dessin_devient_une_police() {
+    let disc = |color: [u8; 4], back: [u8; 4]| {
+        RgbaImage::from_fn(200, 100, |x, y| {
+            let place = Vec3::new(x as f32 - 99.5, y as f32 - 49.5, 0.0);
+            Rgba(if place.length() < 40.0 { color } else { back })
+        })
+    };
+    let drawings = [disc([9, 9, 9, 255], [255; 4]), disc([250, 200, 9, 255], [250, 200, 9, 0])];
+    for drawing in drawings {
+        let shape = read_shape(&png(&drawing), "pastille").unwrap();
+        assert_eq!((shape.name.as_str(), shape.field.len()), ("pastille", 64 * 64));
+        for (index, value) in shape.field.iter().enumerate() {
+            let place =
+                Vec3::new((index % 64) as f32 - 31.5, (index / 64) as f32 - 31.5, 0.0) / 32.0;
+            // Le disque occupe 0,4 fois la demi-largeur de l'image.
+            let expected = (128.0 + (0.4 - place.length()) * 255.0).clamp(0.0, 255.0);
+            assert!((f32::from(*value) - expected).abs() < 3.0, "{place} : {value} {expected}");
+        }
+    }
+    let blank = RgbaImage::from_pixel(8, 8, Rgba([255; 4]));
+    assert!(read_shape(&png(&blank), "vide").is_err());
+}
+
+#[test]
+fn une_carte_de_normales_incline_les_points() {
+    let workspace = Workspace::new("relief");
+    let encoded = |slope: Vec3| {
+        let [x, y, z] = ((slope.normalize() * 0.5 + 0.5) * 255.0).round().to_array();
+        png(&RgbaImage::from_pixel(8, 8, Rgba([x as u8, y as u8, z as u8, 255])))
+    };
+    workspace.write("doux.png", encoded(Vec3::new(0.3, 0.2, 0.9)));
+    workspace.write("raide.png", encoded(Vec3::new(-0.9, 0.0, 0.1)));
+    workspace.write("mur.mtl", "newmtl doux\nnorm doux.png\nnewmtl raide\nnorm raide.png\n");
+    let path = workspace.write(
+        "mur.obj",
+        "mtllib mur.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+         usemtl doux\nf 1/1 2/2 3/3 4/4\nv 5 0 0\nv 5 0 -1\nv 5 1 -1\nv 5 1 0\n\
+         usemtl raide\nf 5/1 6/2 7/3 8/4\n",
+    );
+    let model = load(&path, &spaced(0.05));
+    let (gentle, steep): (Vec<&Dot>, Vec<&Dot>) =
+        model.dots.iter().partition(|dot| dot.position[0] < 2.0);
+    for dot in gentle {
+        let normal = Vec3::from(dot.normal().unwrap());
+        assert!(normal.distance(Vec3::new(0.3, 0.2, 0.9).normalize()) < 0.02, "{normal}");
+    }
+    // Sur le second mur, l'axe horizontal de l'image part vers -Z.
+    for dot in steep {
+        let normal = Vec3::from(dot.normal().unwrap());
+        assert!(normal.z > 0.5 && (0.8..0.85).contains(&normal.x), "inclinaison bornée : {normal}");
     }
 }

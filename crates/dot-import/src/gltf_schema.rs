@@ -116,6 +116,7 @@ pub(crate) enum Interpolation {
 pub(crate) struct Material {
     pub name: Option<String>,
     pub pbr_metallic_roughness: Light,
+    pub normal_texture: Option<NormalInfo>,
     pub emissive_factor: [f32; 3],
     pub emissive_texture: Option<TextureInfo>,
     pub alpha_mode: AlphaMode,
@@ -175,6 +176,14 @@ pub(crate) struct TextureInfo {
     pub index: usize,
     pub tex_coord: u32,
     pub extensions: TextureExtensions,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct NormalInfo {
+    #[serde(flatten)]
+    pub texture: TextureInfo,
+    pub scale: Option<f32>,
 }
 
 impl TextureInfo {
