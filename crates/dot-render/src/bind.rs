@@ -14,9 +14,11 @@ pub(crate) enum Slot {
     Filtered,
     FilteredArray,
     Integer,
-    Depth,
+    DepthArray,
     Canvas(TextureFormat),
     Sampler,
+    /// Compare une profondeur au lieu de la lire.
+    Comparison,
 }
 
 impl Slot {
@@ -37,12 +39,13 @@ impl Slot {
             Slot::Filtered => texture(float(true), TextureViewDimension::D2),
             Slot::Integer => texture(TextureSampleType::Uint, TextureViewDimension::D2),
             Slot::FilteredArray => texture(float(true), TextureViewDimension::D2Array),
-            Slot::Depth => texture(TextureSampleType::Depth, TextureViewDimension::D2),
+            Slot::DepthArray => texture(TextureSampleType::Depth, TextureViewDimension::D2Array),
             Slot::Canvas(format) => BindingType::StorageTexture {
                 access: StorageTextureAccess::WriteOnly,
                 format,
                 view_dimension: TextureViewDimension::D2,
             },
+            Slot::Comparison => BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
             Slot::Sampler => BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
         }
     }

@@ -1,7 +1,8 @@
 use dot_core::pack::pack_normal;
 use dot_format::{Material, Model, Shape};
-use glam::Vec2;
+use glam::{DVec3, Vec2};
 
+use crate::environment::Ambiance;
 use crate::gpu::{Gpu, Result};
 use crate::library::Library;
 use crate::post::Post;
@@ -9,6 +10,7 @@ use crate::profile::{Profiler, Recorder, attach};
 use crate::raster::{GpuLoose, Raster, ViewBuffers};
 use crate::scene::{FreeDot, Look, ModelId, Scene};
 use crate::select::{Lens, Selection};
+use crate::shadows::Shadows;
 use crate::targets::{PyramidBuilder, Targets};
 use crate::view::{Moment, ViewUniform};
 
@@ -33,6 +35,10 @@ pub struct Settings {
     /// Écarte les nœuds cachés derrière d'autres points.
     pub occlusion: bool,
     pub smoothing: Smoothing,
+    /// Distance couverte par les ombres du soleil.
+    pub shadow_distance: f32,
+    /// Côté des cartes d'ombre, en texels.
+    pub shadow_size: u32,
 }
 
 impl Default for Settings {
@@ -42,6 +48,8 @@ impl Default for Settings {
             max_visible: 6_000_000,
             occlusion: true,
             smoothing: Smoothing::Temporal,
+            shadow_distance: 160.0,
+            shadow_size: 2048,
         }
     }
 }
@@ -75,6 +83,8 @@ pub struct Renderer {
     targets: Option<Targets>,
     main: ViewBuffers,
     post: Post,
+    ambiance: Ambiance,
+    shadows: Shadows,
     profiler: Profiler,
     past: Option<Moment>,
     frame: u32,
@@ -90,6 +100,8 @@ impl Renderer {
             targets: None,
             main: ViewBuffers::new(gpu),
             post: Post::new(gpu, format),
+            ambiance: Ambiance::new(gpu),
+            shadows: Shadows::new(gpu, settings.shadow_size),
             profiler: Profiler::new(gpu),
             past: None,
             frame: 0,
@@ -145,6 +157,7 @@ impl Renderer {
             return;
         };
 
+        let eye = scene.camera.position;
         let smooth = self.settings.smoothing != Smoothing::Off;
         let now = Moment {
             camera: scene.camera,
@@ -157,20 +170,34 @@ impl Renderer {
         }
         let past = self.past.unwrap_or(now);
         let view = ViewUniform::new(&now, &past, self.settings.spacing, self.frame, smooth);
-        let lens = Lens::new(&view, now.camera.position, past.camera.position);
+        let lens = Lens::new(&view, eye, past.camera.position);
         let selection = Selection::new(&self.library, &scene.instances, &lens);
-        let loose: Vec<GpuLoose> = scene.dots.iter().map(|dot| pack_loose(dot, &now)).collect();
+        let loose: Vec<GpuLoose> = scene.dots.iter().map(|dot| pack_loose(dot, eye)).collect();
         let usable = self.settings.occlusion && self.past.is_some();
         let pyramid = if usable { targets.pyramid.size } else { (0, 0) };
         self.main.upload(&gpu, &self.raster, &view, &selection, &loose, pyramid);
         self.raster.bind_world(&gpu, &self.library);
+        if self.shadows.side != self.settings.shadow_size {
+            self.shadows = Shadows::new(&gpu, self.settings.shadow_size);
+        }
+        let distance = self.settings.shadow_distance;
+        self.shadows.plan(&gpu, &self.raster, &self.library, scene, now.size, distance);
+        let cascades = self.shadows.uniforms(eye);
+        self.ambiance.update(&gpu, &scene.environment, &scene.lamps, eye, cascades);
 
         let mut recorder = Recorder::new(&gpu, &mut self.profiler);
+        self.shadows.draw(&mut recorder, &self.raster, &self.library, &targets.pyramid.blank);
         let pyramid = &targets.pyramid.whole;
         self.raster.sort(&mut recorder, "tri", &self.library, &self.main, pyramid);
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-            let buffers = [&targets.albedo, &targets.normal, &targets.surface, &targets.velocity];
+            let buffers = [
+                &targets.albedo,
+                &targets.normal,
+                &targets.surface,
+                &targets.velocity,
+                &targets.exact,
+            ];
             let depth = wgpu::RenderPassDepthStencilAttachment {
                 view: &targets.depth,
                 depth_ops: Some(wgpu::Operations {
@@ -185,9 +212,23 @@ impl Renderer {
         }
         self.post.fill_holes(&mut recorder, &self.main, targets);
         self.pyramids.build(&mut recorder.compute("pyramide"), &targets.pyramid);
-        self.post.shade(&mut recorder, &self.main, targets, &scene.grade);
+        self.post.shade(
+            &mut recorder,
+            &self.main,
+            targets,
+            &self.ambiance,
+            &self.shadows,
+            &scene.grade,
+        );
         let smoothing = self.settings.smoothing;
-        self.post.finish(&mut recorder, &self.main, targets, smoothing, output);
+        self.post.finish(
+            &mut recorder,
+            &self.main,
+            targets,
+            smoothing,
+            scene.grade.bloom > 0.0,
+            output,
+        );
         recorder.submit();
 
         self.stats = Stats {
@@ -201,9 +242,9 @@ impl Renderer {
     }
 }
 
-fn pack_loose(dot: &FreeDot, now: &Moment) -> GpuLoose {
+pub(crate) fn pack_loose(dot: &FreeDot, origin: DVec3) -> GpuLoose {
     let [r, g, b] = dot.color;
-    let position = (dot.position - now.camera.position).as_vec3();
+    let position = (dot.position - origin).as_vec3();
     GpuLoose {
         position: position.into(),
         radius: dot.size * 0.5,

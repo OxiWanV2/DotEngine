@@ -1,5 +1,5 @@
 @group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var depth_map: texture_depth_2d;
+@group(0) @binding(1) var depth_map: texture_2d<f32>;
 @group(0) @binding(2) var albedo_map: texture_2d<f32>;
 
 struct Filled {
@@ -26,7 +26,7 @@ fn far_distance(depth: f32) -> f32 {
 fn main(@builtin(position) position: vec4f) -> Filled {
     let pixel = vec2i(position.xy);
     let last = vec2i(textureDimensions(depth_map)) - 1;
-    let own = textureLoad(depth_map, pixel, 0);
+    let own = textureLoad(depth_map, pixel, 0).r;
     let limit = far_distance(own);
     let threshold = limit - max(limit * 0.02, 1.5 / view.focal);
 
@@ -42,7 +42,7 @@ fn main(@builtin(position) position: vec4f) -> Filled {
             if any(other < vec2i(0)) || any(other > last) {
                 break;
             }
-            let depth = textureLoad(depth_map, other, 0);
+            let depth = textureLoad(depth_map, other, 0).r;
             let distance = far_distance(depth);
             if distance < threshold && textureLoad(albedo_map, other, 0).a > 0.75 {
                 closer |= 1u << i;

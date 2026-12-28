@@ -8,6 +8,9 @@ struct Grade {
     contrast: f32,
     saturation: f32,
     flags: u32,
+    bloom: f32,
+    vignette: f32,
+    unused: vec2f,
 }
 
 const GRADE_TONE = 1u;

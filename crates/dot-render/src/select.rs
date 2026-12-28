@@ -68,6 +68,12 @@ impl Lens {
             past_origin,
         }
     }
+
+    /// Une source d'ombre doit voir les obstacles placés avant le volume qu'elle couvre.
+    pub fn without_near_plane(mut self) -> Self {
+        self.frustum.planes[4] = Vec4::W;
+        self
+    }
 }
 
 /// Rayon des points sur seize bits, en échelle logarithmique et arrondi au-dessus.
@@ -186,7 +192,7 @@ impl Selection {
                         node: model.first_node + index,
                         instance: instance_index,
                         count,
-                        flags: pack_pad(node.pad) << 16 | u32::from(node.is_root) * DRAW_ROOT,
+                        flags: (pack_pad(node.pad) << 16) | (u32::from(node.is_root) * DRAW_ROOT),
                     });
                     self.batches += count.div_ceil(BATCH_DOTS);
                     self.dots += u64::from(count);

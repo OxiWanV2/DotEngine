@@ -64,10 +64,32 @@ impl ScreenPass {
         resources: &[BindingResource<'_>],
         targets: &[&wgpu::TextureView],
     ) {
+        self.draw(recorder, resources, targets, 1.0);
+    }
+
+    /// Mêle le résultat au contenu de la cible, dans la proportion donnée.
+    pub fn blend(
+        &self,
+        recorder: &mut Recorder<'_>,
+        resources: &[BindingResource<'_>],
+        target: &wgpu::TextureView,
+        share: f64,
+    ) {
+        self.draw(recorder, resources, &[target], share);
+    }
+
+    fn draw(
+        &self,
+        recorder: &mut Recorder<'_>,
+        resources: &[BindingResource<'_>],
+        targets: &[&wgpu::TextureView],
+        share: f64,
+    ) {
         let colors: Vec<_> = targets.iter().map(|view| attach(view, wgpu::LoadOp::Load)).collect();
         let group = bind::group(&recorder.gpu.device, &self.layout, resources);
         let mut pass = recorder.render(self.label, &colors, None);
         pass.set_pipeline(&self.pipeline);
+        pass.set_blend_constant(wgpu::Color { r: share, g: share, b: share, a: share });
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
     }

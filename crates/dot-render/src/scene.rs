@@ -4,6 +4,7 @@ use dot_core::Transform;
 use glam::{Affine3A, DVec3, Vec3};
 
 use crate::camera::Camera;
+use crate::environment::{Environment, Lamp};
 
 /// Modèle envoyé au GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,11 +61,22 @@ pub struct Grade {
     pub saturation: f32,
     /// Comprime les hautes lumières au lieu de les couper.
     pub tone: bool,
+    /// Part du halo autour des zones très lumineuses.
+    pub bloom: f32,
+    /// Assombrissement des bords de l'image.
+    pub vignette: f32,
 }
 
 impl Default for Grade {
     fn default() -> Self {
-        Self { exposure: 1.0, contrast: 1.0, saturation: 1.0, tone: true }
+        Self {
+            exposure: 1.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            tone: true,
+            bloom: 0.04,
+            vignette: 0.0,
+        }
     }
 }
 
@@ -74,6 +86,8 @@ pub struct Scene {
     pub camera: Camera,
     pub instances: Vec<Instance>,
     pub dots: Vec<FreeDot>,
+    pub lamps: Vec<Lamp>,
+    pub environment: Environment,
     pub grade: Grade,
     /// Temps en secondes, qui fait vivre le vent et l'eau.
     pub time: f64,

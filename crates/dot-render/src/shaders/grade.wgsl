@@ -1,10 +1,19 @@
 @group(0) @binding(0) var color_map: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> grade: Grade;
+@group(0) @binding(2) var bloom_map: texture_2d<f32>;
+@group(0) @binding(3) var smooth_sampler: sampler;
 
 @fragment
 fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let pixel = vec2i(position.xy);
-    var color = textureLoad(color_map, pixel, 0).rgb * grade.exposure;
+    var color = textureLoad(color_map, pixel, 0).rgb;
+    let uv = position.xy / vec2f(textureDimensions(color_map));
+    if grade.bloom > 0.0 {
+        color = mix(color, textureSampleLevel(bloom_map, smooth_sampler, uv, 0.0).rgb, grade.bloom);
+    }
+    color *= grade.exposure;
+    let away = (uv - 0.5) * 1.4;
+    color *= 1.0 - grade.vignette * dot(away, away);
     let grey = dot(color, vec3f(0.2126, 0.7152, 0.0722));
     color = max(mix(vec3f(grey), color, grade.saturation), vec3f(0.0));
     color = 0.18 * pow(color / 0.18, vec3f(grade.contrast));

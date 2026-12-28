@@ -9,8 +9,8 @@ use dot_format::Model;
 use dot_render::{Camera, Canvas, Gpu, Instance, Renderer, Scene, Settings};
 use glam::{DVec3, Quat, Vec2};
 
-const WARMUP: u32 = 30;
-const FRAMES: u32 = 200;
+const WARMUP: u32 = 20;
+const FRAMES: u32 = 100;
 
 fn model(primitive: Primitive, spacing: f32, color: [u8; 4]) -> Model {
     let mut model = Model::from_dots(primitive.sample(spacing, color, 1));

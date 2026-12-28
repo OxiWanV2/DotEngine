@@ -16,6 +16,7 @@ struct Buffers {
     @location(1) normal: vec4f,
     @location(2) surface: vec4f,
     @location(3) velocity: vec2f,
+    @location(4) exact: f32,
 }
 
 struct Bulged {
@@ -23,6 +24,7 @@ struct Bulged {
     @location(1) normal: vec4f,
     @location(2) surface: vec4f,
     @location(3) velocity: vec2f,
+    @location(4) exact: f32,
     @builtin(frag_depth) depth: f32,
 }
 
@@ -53,10 +55,13 @@ fn emit(id: u32, found: Dot, spot: vec2f, offset: vec3f, normal: vec4f) -> Splat
     return out;
 }
 
-@vertex
-fn quad(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
-    let id = list[index];
-    let found = fetch(id);
+struct Corner {
+    offset: vec3f,
+    spot: vec2f,
+    normal: vec4f,
+}
+
+fn quad_corner(found: Dot, corner: u32) -> Corner {
     let flags = surfaces[found.surface].flags;
     let spot = vec2f(vec2u(corner & 1u, corner >> 1u)) * 2.0 - 1.0;
     let direction = sight(found.position);
@@ -83,14 +88,10 @@ fn quad(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32)
         along = cross(up, across);
     }
     let radius = found.radius * select(1.0, extent(flags), (flags & CUBE) != 0u);
-    let offset = (across * spot.x + along * spot.y) * radius;
-    return emit(id, found, spot, offset, normal);
+    return Corner((across * spot.x + along * spot.y) * radius, spot, normal);
 }
 
-@vertex
-fn cube(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
-    let id = list[index];
-    let found = fetch(id);
+fn cube_corner(found: Dot, corner: u32) -> Corner {
     let direction = sight(found.position);
     let face = corner / 6u;
     // Deux triangles : 0 1 2, 2 1 3.
@@ -102,7 +103,23 @@ fn cube(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32)
     let offset = outward + found.axes[(face + 1u) % 3u] * spot.x + found.axes[(face + 2u) % 3u] * spot.y;
     let lit = (surfaces[found.surface].flags & LIT) != 0u;
     let normal = vec4f(outward, select(NORMAL_UNLIT, NORMAL_LIT, lit));
-    return emit(id, found, spot, offset * found.radius, normal);
+    return Corner(offset * found.radius, spot, normal);
+}
+
+@vertex
+fn quad(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
+    let id = list[index];
+    let found = fetch(id);
+    let place = quad_corner(found, corner);
+    return emit(id, found, place.spot, place.offset, place.normal);
+}
+
+@vertex
+fn cube(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
+    let id = list[index];
+    let found = fetch(id);
+    let place = cube_corner(found, corner);
+    return emit(id, found, place.spot, place.offset, place.normal);
 }
 
 // Opacité de la police en un point de la vignette.
@@ -141,15 +158,17 @@ fn encode_emission(value: f32) -> f32 {
     return log2(1.0 + value) / 14.0;
 }
 
-fn fill_buffers(id: u32, normal: vec4f, motion: vec2f) -> Buffers {
+fn fill_buffers(in: Splat) -> Buffers {
+    let id = in.id;
     let surface = surfaces[surface_of(id)];
     var out: Buffers;
     // L'opacité retient si la surface est fermée, ce qui autorise à combler ses trous.
     let closed = (surface.flags & (SOLID | SOFT)) == SOLID && surface.alpha >= 1.0;
     out.albedo = vec4f(dot_color(id), select(0.5, 1.0, closed));
-    out.normal = vec4f(normal.xyz * 0.5 + 0.5, normal.w);
+    out.normal = vec4f(in.normal.xyz * 0.5 + 0.5, in.normal.w);
     out.surface = vec4f(surface.light.xy, encode_emission(surface.light.z), surface.light.w);
-    out.velocity = motion;
+    out.velocity = velocity(in.now, in.past);
+    out.exact = in.clip.z;
     return out;
 }
 
@@ -178,7 +197,7 @@ fn paint(in: Splat) -> Bulged {
     if !is_opaque(in.clip.xy, in.id, opacity) {
         discard;
     }
-    let buffers = fill_buffers(in.id, in.normal, velocity(in.now, in.past));
+    let buffers = fill_buffers(in);
     var depth = in.clip.z;
     if (surface.flags & SOLID) != 0u {
         var away = dot(in.spot, in.spot);
@@ -188,7 +207,7 @@ fn paint(in: Splat) -> Bulged {
         }
         depth = bulge(depth, away, in.radius);
     }
-    return Bulged(buffers.albedo, buffers.normal, buffers.surface, buffers.velocity, depth);
+    return Bulged(buffers.albedo, buffers.normal, buffers.surface, buffers.velocity, buffers.exact, depth);
 }
 
 @fragment
@@ -197,5 +216,45 @@ fn paint_cube(in: Splat) -> Buffers {
     if !is_opaque(in.clip.xy, in.id, surface.alpha) {
         discard;
     }
-    return fill_buffers(in.id, in.normal, velocity(in.now, in.past));
+    return fill_buffers(in);
+}
+
+struct Shade {
+    @builtin(position) clip: vec4f,
+    @location(0) spot: vec2f,
+    @location(1) @interpolate(flat) id: u32,
+    @location(2) @interpolate(flat) pixels: f32,
+}
+
+fn shadow_corner(id: u32, found: Dot, place: Corner) -> Shade {
+    var clip = view.clip * vec4f(found.position + place.offset, 1.0);
+    // Un obstacle situé avant le volume couvert projette quand même son ombre.
+    clip.z = min(clip.z, clip.w);
+    return Shade(clip, place.spot, id, found.pixels);
+}
+
+@vertex
+fn quad_shadow(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Shade {
+    let id = list[index];
+    let found = fetch(id);
+    return shadow_corner(id, found, quad_corner(found, corner));
+}
+
+@vertex
+fn cube_shadow(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Shade {
+    let id = list[index];
+    let found = fetch(id);
+    return shadow_corner(id, found, cube_corner(found, corner));
+}
+
+@fragment
+fn paint_shadow(in: Shade) {
+    let surface = surfaces[surface_of(in.id)];
+    var opacity = surface.alpha;
+    if (surface.flags & CUBE) == 0u || in.pixels <= CUBE_PIXELS {
+        opacity *= coverage(in.spot, surface.flags, in.pixels);
+    }
+    if !is_opaque(in.clip.xy, in.id, opacity) {
+        discard;
+    }
 }
