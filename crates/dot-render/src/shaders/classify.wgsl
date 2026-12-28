@@ -2,13 +2,24 @@ struct Counters {
     batches: u32,
     quads: atomic<u32>,
     cubes: atomic<u32>,
-    unused: u32,
+    generated: atomic<u32>,
+    // Paquets de détails à montrer, puis demandés, puis à calculer.
+    packs: atomic<u32>,
+    wishes: atomic<u32>,
+    fresh: atomic<u32>,
+    // Détails souhaités sans limite de place, et paquets occupés dans le cache.
+    wanted: atomic<u32>,
+    held: atomic<u32>,
 }
 
+// Places disponibles dans les listes.
 struct Lists {
     loose: u32,
     capacity: u32,
-    unused: vec2u,
+    detail: u32,
+    packs: u32,
+    wishes: u32,
+    budget: u32,
 }
 
 @group(2) @binding(0) var<storage, read_write> counters: Counters;
@@ -23,31 +34,32 @@ var<workgroup> near_cubes: array<u32, BATCH_DOTS>;
 var<workgroup> first_quad: u32;
 var<workgroup> first_cube: u32;
 
-fn is_visible(dot_: Dot) -> bool {
-    if !dot_.kept {
+fn on_screen(position: vec3f, radius: f32) -> bool {
+    let along = distance_along(position);
+    if (view.flags & VIEW_FLAT) == 0u && along + radius < view.near {
         return false;
     }
-    let along = distance_along(dot_.position);
-    let flat_view = (view.flags & VIEW_FLAT) != 0u;
-    if !flat_view && along + dot_.radius < view.near {
+    let clip = view.clip * vec4f(position, 1.0);
+    let pixels = radius * pixels_per_unit(position);
+    let margin = clip.w + 2.0 * (pixels + 1.0) / view.size * clip.w;
+    return !any(abs(clip.xy) > margin);
+}
+
+fn is_visible(found: Dot) -> bool {
+    let surface = surfaces[found.surface];
+    if found.radius <= 0.0 || surface.alpha <= 0.0 || !on_screen(found.position, found.radius) {
         return false;
     }
-    let clip = view.clip * vec4f(dot_.position, 1.0);
-    let margin = clip.w + 2.0 * (dot_.pixels + 1.0) / view.size * clip.w;
-    if any(abs(clip.xy) > margin) {
-        return false;
-    }
-    let flags = surfaces[dot_.surface].flags;
-    if (flags & SOLID) != 0u && (flags & CUBE) == 0u && dot_.has_normal {
+    if (surface.flags & SOLID) != 0u && (surface.flags & CUBE) == 0u && found.has_normal {
         // Une marge garde les points de la silhouette malgré l'imprécision des normales.
-        return dot(dot_.normal, sight(dot_.position)) < 0.2;
+        return dot(found.normal, sight(found.position)) < 0.2;
     }
     return true;
 }
 
 fn sort_dot(id: u32) {
     let found = fetch(id);
-    if !is_visible(found) {
+    if !found.kept || (wants_detail(id, found) && plant(id)) || !is_visible(found) {
         return;
     }
     if (surfaces[found.surface].flags & CUBE) != 0u && found.pixels > CUBE_PIXELS {

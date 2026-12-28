@@ -3,6 +3,7 @@
 @group(0) @binding(2) var<storage, read> surfaces: array<Surface>;
 @group(0) @binding(3) var shapes: texture_2d_array<f32>;
 @group(0) @binding(4) var shape_sampler: sampler;
+@group(0) @binding(5) var<storage, read> code: array<vec4u>;
 
 @group(1) @binding(0) var<uniform> view: View;
 @group(1) @binding(1) var<storage, read> instances: array<Instance>;
@@ -12,6 +13,16 @@
 
 // En dessous, une police cube ne se distingue plus d'un disque de même surface.
 const CUBE_PIXELS = 2.5;
+
+// État d'un point avant la règle de sa matière.
+struct Origin {
+    normal: vec3f,
+    // Rapportée au relief de la matière.
+    height: f32,
+    color: vec3f,
+    curvature: f32,
+    size: f32,
+}
 
 struct Dot {
     // Relatif à la caméra.
@@ -64,6 +75,25 @@ fn local_position(node: Node, a: u32, b: u32) -> vec3f {
     return node.low + vec3f(steps) * (node.size / 4096.0);
 }
 
+// Zéro désigne un point masqué par sa règle.
+fn unpack_size(level: u32) -> f32 {
+    return select(exp2((f32(level) - 160.0) / 12.0), 0.0, level == 0u);
+}
+
+// Rangé juste avant les points du nœud, du dernier au premier.
+fn read_origin(node: Node, offset: u32) -> Origin {
+    let at = node.first * 3u - 2u * (offset + 1u);
+    let a = points[at];
+    let b = points[at + 1u];
+    var origin: Origin;
+    origin.normal = unpack_normal(a >> 16u);
+    origin.height = f32(a & 2047u) / 1023.0 - 1.0;
+    origin.curvature = f32(a >> 11u & 31u) / 15.0 - 1.0;
+    origin.color = unpack4x8unorm(b).rgb;
+    origin.size = unpack_size(b >> 24u);
+    return origin;
+}
+
 fn fetch(id: u32) -> Dot {
     if (id & LOOSE) != 0u {
         return fetch_loose(id & ~LOOSE);
@@ -83,7 +113,8 @@ fn fetch(id: u32) -> Dot {
     let surface = surfaces[found.surface];
     found.position = move_point(instance.now, local_position(node, a, b));
 
-    let exact = select(exp2((f32(b >> 8u & 255u) - 160.0) / 12.0), surface.size, surface.size > 0.0);
+    let size = unpack_size(b >> 8u & 255u);
+    let exact = select(size, surface.size, min(surface.size, size) > 0.0);
     let ratio = pixels_per_unit(found.position);
     let spacing = view.spacing / (ratio * instance.scale);
     let own = node.spacing * exp2(-(f32(b >> 4u & 15u) + unit(hash(index))) * node.lod_step);

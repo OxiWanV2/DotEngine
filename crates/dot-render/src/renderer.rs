@@ -34,6 +34,13 @@ pub struct Settings {
     pub max_visible: u32,
     /// Écarte les nœuds cachés derrière d'autres points.
     pub occlusion: bool,
+    /// Écart visé entre les points de détail générés de près, en pixels. Zéro les désactive.
+    pub detail: f32,
+    /// Points de détail affichés au plus par image. Leur mémoire est réservée d'avance.
+    pub max_detail: u32,
+    /// Points de détail calculés au plus par image : ils sont ensuite gardés, et ceux qui manquent
+    /// arrivent aux images suivantes.
+    pub detail_budget: u32,
     pub smoothing: Smoothing,
     /// Distance couverte par les ombres du soleil.
     pub shadow_distance: f32,
@@ -47,6 +54,9 @@ impl Default for Settings {
             spacing: 1.0,
             max_visible: 6_000_000,
             occlusion: true,
+            detail: 2.5,
+            max_detail: 1 << 20,
+            detail_budget: 1 << 16,
             smoothing: Smoothing::Temporal,
             shadow_distance: 160.0,
             shadow_size: 2048,
@@ -54,7 +64,7 @@ impl Default for Settings {
     }
 }
 
-/// Mesures de la dernière image.
+/// Mesures d'une image récente. Celles du GPU ont quelques images de retard.
 #[derive(Clone, Debug, Default)]
 pub struct Stats {
     /// Points présents sur le GPU, toutes instances confondues.
@@ -62,6 +72,12 @@ pub struct Stats {
     /// Points retenus par le niveau de détail avant masquage.
     pub selected: u64,
     pub nodes: u32,
+    /// Points réellement dessinés, détails compris.
+    pub drawn: u32,
+    /// Points de détail tirés des règles de matière.
+    pub detail: u32,
+    /// Points dont les détails ne sont pas encore prêts.
+    pub missing: u32,
     /// Durée de chaque passe sur le GPU, en millisecondes.
     pub passes: Vec<(&'static str, f32)>,
 }
@@ -69,6 +85,15 @@ pub struct Stats {
 impl Stats {
     pub fn gpu_time(&self) -> f32 {
         self.passes.iter().map(|(_, time)| time).sum()
+    }
+
+    fn update(&mut self, profiler: &Profiler) {
+        let tally = profiler.tally();
+        self.drawn = tally.drawn;
+        self.detail = tally.detail;
+        self.missing = tally.missing;
+        self.passes.clear();
+        self.passes.extend_from_slice(profiler.latest());
     }
 }
 
@@ -95,7 +120,7 @@ impl Renderer {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, settings: Settings) -> Self {
         Self {
             library: Library::new(gpu),
-            raster: Raster::new(gpu, settings.max_visible),
+            raster: Raster::new(gpu, &settings),
             pyramids: PyramidBuilder::new(gpu),
             targets: None,
             main: ViewBuffers::new(gpu),
@@ -119,6 +144,31 @@ impl Renderer {
         &self.stats
     }
 
+    /// Attend la fin de l'image en cours sur le GPU et rend ses mesures exactes.
+    pub fn measure(&mut self) -> &Stats {
+        self.gpu.wait();
+        self.profiler.gather();
+        self.stats.update(&self.profiler);
+        &self.stats
+    }
+
+    /// Calcule tous les détails de cette vue, pour une image de référence, puis oublie ces images
+    /// de préparation. Rend faux s'il en manque encore après `limit` images.
+    pub fn prepare(
+        &mut self,
+        scene: &Scene,
+        output: &wgpu::TextureView,
+        size: (u32, u32),
+        limit: u32,
+    ) -> bool {
+        let is_ready = (0..limit).any(|_| {
+            self.render(scene, output, size);
+            self.measure().missing == 0
+        });
+        self.cut();
+        is_ready
+    }
+
     /// Envoie un modèle sur le GPU. La hiérarchie est construite au passage si elle manque.
     pub fn add_model(&mut self, model: &Model) -> Result<ModelId> {
         self.library.add(&self.gpu, model)
@@ -135,10 +185,17 @@ impl Renderer {
 
     /// Prépare un aspect pour des points libres.
     pub fn add_look(&mut self, material: &Material, shape: Shape, opacity: f32) -> Result<Look> {
-        let surface = self.library.describe(material, shape.id(), opacity, &[], None);
+        let surface =
+            self.library.describe(material, shape.id(), opacity, &[], None, Default::default());
         let span = self.library.surfaces.reserve(&self.gpu, 1)?;
         self.library.surfaces.write(&self.gpu, span.first, &[surface]);
         Ok(Look(span.first))
+    }
+
+    /// Attend la fin des préparations menées en tâche de fond, pour une image de référence ou une
+    /// mesure. Le rendu est correct sans cela, seulement un peu moins rapide.
+    pub fn finish_loading(&mut self) {
+        self.raster.finish(&self.gpu, &self.library);
     }
 
     /// Oublie l'image précédente, à appeler quand la caméra change brusquement de place.
@@ -169,7 +226,9 @@ impl Renderer {
             targets.history.depth = 0;
         }
         let past = self.past.unwrap_or(now);
-        let view = ViewUniform::new(&now, &past, self.settings.spacing, self.frame, smooth);
+        let mut view = ViewUniform::new(&now, &past, self.settings.spacing, self.frame, smooth);
+        view.detail = self.settings.detail;
+        self.raster.refresh_detail(&gpu, &self.library);
         let lens = Lens::new(&view, eye, past.camera.position);
         let selection = Selection::new(&self.library, &scene.instances, &lens);
         let loose: Vec<GpuLoose> = scene.dots.iter().map(|dot| pack_loose(dot, eye)).collect();
@@ -229,14 +288,12 @@ impl Renderer {
             scene.grade.bloom > 0.0,
             output,
         );
-        recorder.submit();
+        recorder.submit(self.raster.counters());
 
-        self.stats = Stats {
-            loaded: self.library.dot_count(),
-            selected: selection.dots + loose.len() as u64,
-            nodes: selection.draws.len() as u32,
-            passes: self.profiler.latest().to_vec(),
-        };
+        self.stats.loaded = self.library.dot_count();
+        self.stats.selected = selection.dots + loose.len() as u64;
+        self.stats.nodes = selection.draws.len() as u32;
+        self.stats.update(&self.profiler);
         self.past = Some(now);
         self.frame = self.frame.wrapping_add(1);
     }
@@ -252,8 +309,8 @@ pub(crate) fn pack_loose(dot: &FreeDot, origin: DVec3) -> GpuLoose {
         color: [r, g, b, 255],
         normal: pack_normal(dot.normal.map(Into::into)).into(),
         surface: dot.look.0,
-        seed: 0,
-        unused: 0,
+        light: 0,
+        flat_normal: 0,
     }
 }
 

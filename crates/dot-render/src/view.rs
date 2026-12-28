@@ -28,6 +28,8 @@ pub(crate) struct ViewUniform {
     pub reach: f32,
     pub jitter: Vec2,
     pub past_jitter: Vec2,
+    pub detail: f32,
+    pub unused: [f32; 7],
 }
 
 /// Ce qu'il faut savoir de l'image en cours et de la précédente pour décrire une vue.
@@ -78,6 +80,8 @@ impl ViewUniform {
             reach,
             jitter: now.jitter,
             past_jitter: past.jitter,
+            detail: 0.0,
+            unused: [0.0; 7],
         }
     }
 }

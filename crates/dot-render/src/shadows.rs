@@ -229,6 +229,8 @@ impl Cascade {
             reach: self.reach,
             jitter: Vec2::ZERO,
             past_jitter: Vec2::ZERO,
+            detail: 0.0,
+            unused: [0.0; 7],
         }
     }
 }

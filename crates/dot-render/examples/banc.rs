@@ -65,15 +65,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let eye = DVec3::new(angle.sin() * 9.0, 3.5, angle.cos() * 9.0);
             scene.camera = Camera::looking_at(eye, DVec3::new(0.0, 1.0, 0.0));
             renderer.render(scene, &canvas.view, size);
-            gpu.wait();
+            renderer.measure().gpu_time()
         };
         renderer.cut();
-        (0..WARMUP).for_each(|index| frame(index, &mut scene, &mut renderer));
+        for index in 0..WARMUP {
+            frame(index, &mut scene, &mut renderer);
+        }
         let mut busy = 0.0;
         let start = Instant::now();
         for index in 0..FRAMES {
-            frame(WARMUP + index, &mut scene, &mut renderer);
-            busy += renderer.stats().gpu_time();
+            busy += frame(WARMUP + index, &mut scene, &mut renderer);
         }
         let elapsed = start.elapsed().as_secs_f32() * 1000.0 / FRAMES as f32;
         println!(

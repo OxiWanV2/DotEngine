@@ -2,15 +2,23 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::{BufferUsages, PrimitiveTopology, TextureFormat};
 
 use crate::bind::{self, COMPUTE, DRAW, Paint, Slot};
+use crate::detail::{self, Detail, DetailRoom};
 use crate::gpu::Gpu;
 use crate::heap::FrameBuffer;
 use crate::library::Library;
-use crate::profile::Recorder;
+use crate::profile::{COUNTERS, Recorder};
+use crate::renderer::Settings;
 use crate::select::Selection;
 use crate::view::ViewUniform;
 
-const SCENE: &str = include_str!("shaders/scene.wgsl");
-const DOTS: &str = include_str!("shaders/dots.wgsl");
+pub(crate) const SCENE: &str = include_str!("shaders/scene.wgsl");
+pub(crate) const DOTS: &str = include_str!("shaders/dots.wgsl");
+/// Début des arguments de chaque appel indirect.
+const DRAW_QUADS: u64 = 16;
+const DRAW_CUBES: u64 = 32;
+const WISHES: u64 = 48;
+const EVALUATE: u64 = 64;
+const EXPAND: u64 = 80;
 
 pub(crate) const ALBEDO: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 pub(crate) const NORMAL: TextureFormat = TextureFormat::Rgb10a2Unorm;
@@ -27,8 +35,8 @@ pub(crate) struct GpuLoose {
     pub color: [u8; 4],
     pub normal: u32,
     pub surface: u32,
-    pub seed: u32,
-    pub unused: u32,
+    pub light: u32,
+    pub flat_normal: u32,
 }
 
 /// Points retenus et triés par le GPU, partagés par toutes les vues d'une image.
@@ -54,14 +62,18 @@ pub(crate) struct Raster {
     prepare_draws: wgpu::ComputePipeline,
     classify: wgpu::ComputePipeline,
     classify_loose: wgpu::ComputePipeline,
+    prepare_detail: wgpu::ComputePipeline,
+    prepare_evaluate: wgpu::ComputePipeline,
+    detail: Detail,
     quads: wgpu::RenderPipeline,
     cubes: wgpu::RenderPipeline,
     quads_depth: wgpu::RenderPipeline,
     cubes_depth: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     lists: Lists,
-    quad_list: wgpu::BindGroup,
-    cube_list: wgpu::BindGroup,
+    /// Vignettes, puis cubes.
+    list_groups: [wgpu::BindGroup; 2],
+    list_layout: wgpu::BindGroupLayout,
     world: Option<wgpu::BindGroup>,
 }
 
@@ -74,8 +86,9 @@ pub(crate) struct ViewBuffers {
     batches: FrameBuffer,
     loose: FrameBuffer,
     cull: wgpu::Buffer,
-    capacity: wgpu::Buffer,
+    room: wgpu::Buffer,
     sort: wgpu::Buffer,
+    detailed: bool,
     draw_count: u32,
     loose_count: u32,
     group: Option<wgpu::BindGroup>,
@@ -99,8 +112,9 @@ impl ViewBuffers {
             batches: FrameBuffer::new(gpu, "lots"),
             loose: FrameBuffer::new(gpu, "points libres"),
             cull: uniform(gpu, 16),
-            capacity: uniform(gpu, 16),
-            sort: uniform(gpu, 16),
+            room: uniform(gpu, 32),
+            sort: uniform(gpu, 32),
+            detailed: false,
             draw_count: 0,
             loose_count: 0,
             group: None,
@@ -124,13 +138,17 @@ impl ViewBuffers {
         self.draw_count = selection.draws.len() as u32;
         self.loose_count = loose.len() as u32;
 
-        let quads = raster.lists.capacity;
-        let write = |buffer, values: [u32; 4]| {
-            gpu.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&values));
+        self.detailed = view.detail > 0.0;
+
+        let dots = raster.lists.capacity;
+        let DetailRoom { dots: detail, packs, wishes, budget, kept } = raster.detail.store.room;
+        let write = |buffer, values: &[u32]| {
+            gpu.queue.write_buffer(buffer, 0, bytemuck::cast_slice(values));
         };
-        write(&self.cull, [self.draw_count, selection.batches, pyramid.0, pyramid.1]);
-        write(&self.capacity, [selection.batches, quads, quads, 0]);
-        write(&self.sort, [self.loose_count, quads, 0, 0]);
+        write(&self.cull, &[self.draw_count, selection.batches, pyramid.0, pyramid.1]);
+        let comfort = detail / 10 * 9;
+        write(&self.room, &[selection.batches, dots, packs, wishes, budget, comfort, kept]);
+        write(&self.sort, &[self.loose_count, dots, detail, packs, wishes, budget]);
         self.group = Some(bind::group(
             &gpu.device,
             &raster.view_layout,
@@ -146,13 +164,13 @@ impl ViewBuffers {
 }
 
 impl Raster {
-    pub fn new(gpu: &Gpu, capacity: u32) -> Self {
+    pub fn new(gpu: &Gpu, settings: &Settings) -> Self {
         let device = &gpu.device;
         use PrimitiveTopology::{TriangleList, TriangleStrip};
         use Slot::*;
         let both = COMPUTE | DRAW;
         let world_layout =
-            bind::layout(device, "monde", both, &[Read, Read, Read, FilteredArray, Sampler]);
+            bind::layout(device, "monde", both, &[Read, Read, Read, FilteredArray, Sampler, Read]);
         let view_layout = bind::layout(device, "vue", both, &[Uniform, Read, Read, Read, Read]);
         let cull_layout = bind::layout(
             device,
@@ -160,15 +178,20 @@ impl Raster {
             COMPUTE,
             &[Uniform, Read, Read, Read, Write, Write, Uniform, Texel],
         );
-        let arguments_layout = bind::layout(device, "arguments", COMPUTE, &[Read, Write, Uniform]);
-        let sort_layout = bind::layout(device, "tri", COMPUTE, &[Write, Write, Write, Uniform]);
-        let list_layout = bind::layout(device, "liste", DRAW, &[Read]);
+        let arguments_layout =
+            bind::layout(device, "arguments", COMPUTE, &[Write, Write, Uniform, Write]);
+        let sort_layout = bind::layout(
+            device,
+            "tri",
+            COMPUTE,
+            &[Write, Write, Write, Uniform, Write, Write, Write, Write],
+        );
+        let list_layout = bind::layout(device, "liste", DRAW, &[Read, Read]);
 
         let cull = bind::shader(device, "masquage", &[SCENE, include_str!("shaders/cull.wgsl")]);
         let arguments =
             bind::shader(device, "arguments", &[include_str!("shaders/arguments.wgsl")]);
-        let classify =
-            bind::shader(device, "tri", &[SCENE, DOTS, include_str!("shaders/classify.wgsl")]);
+        let classify = detail::shader(gpu, &dot_material::wgsl_translation(std::iter::empty()));
         let splat =
             bind::shader(device, "points", &[SCENE, DOTS, include_str!("shaders/splat.wgsl")]);
 
@@ -185,22 +208,24 @@ impl Raster {
             }
             .build(device, &[&world_layout, &view_layout, &list_layout])
         };
-        let lists = Lists::new(gpu, capacity);
-        let list = |buffer: &wgpu::Buffer| {
-            bind::group(device, &list_layout, &[buffer.as_entire_binding()])
-        };
+        let prepare = |entry| bind::compute(device, &[&arguments_layout], &arguments, entry);
+        let detail = Detail::new(
+            gpu,
+            bind::pipeline_layout(device, &sort_groups),
+            &classify,
+            settings.max_detail,
+            settings.detail_budget,
+        );
+        let lists = Lists::new(gpu, settings.max_visible);
 
         Self {
             cull: bind::compute(device, &[&cull_layout], &cull, "cull_draws"),
-            prepare_classify: bind::compute(
-                device,
-                &[&arguments_layout],
-                &arguments,
-                "prepare_classify",
-            ),
-            prepare_draws: bind::compute(device, &[&arguments_layout], &arguments, "prepare_draws"),
+            prepare_classify: prepare("prepare_classify"),
+            prepare_draws: prepare("prepare_draws"),
             classify: bind::compute(device, &sort_groups, &classify, "classify"),
             classify_loose: bind::compute(device, &sort_groups, &classify, "classify_loose"),
+            prepare_detail: prepare("prepare_detail"),
+            prepare_evaluate: prepare("prepare_evaluate"),
             quads: paint("quad", "paint", TriangleStrip, &targets),
             cubes: paint("cube", "paint_cube", TriangleList, &targets),
             quads_depth: paint("quad_shadow", "paint_shadow", TriangleStrip, &[]),
@@ -211,8 +236,9 @@ impl Raster {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
-            quad_list: list(&lists.quads),
-            cube_list: list(&lists.cubes),
+            list_groups: lists.groups(gpu, &list_layout, &detail),
+            list_layout,
+            detail,
             lists,
             world: None,
             world_layout,
@@ -220,6 +246,19 @@ impl Raster {
             cull_layout,
             arguments_layout,
             sort_layout,
+        }
+    }
+
+    /// Attend que les règles de matière soient traduites.
+    pub fn finish(&mut self, gpu: &Gpu, library: &Library) {
+        self.refresh_detail(gpu, library);
+        self.detail.finish();
+    }
+
+    /// Prend en compte les règles arrivées ou parties depuis la dernière image.
+    pub fn refresh_detail(&mut self, gpu: &Gpu, library: &Library) {
+        if self.detail.refresh(gpu, &library.rules) {
+            self.list_groups = self.lists.groups(gpu, &self.list_layout, &self.detail);
         }
     }
 
@@ -234,6 +273,7 @@ impl Raster {
                 library.surfaces.buffer.as_entire_binding(),
                 bind::view(&library.shapes.view),
                 wgpu::BindingResource::Sampler(&self.sampler),
+                library.rules.heap.buffer.as_entire_binding(),
             ],
         ));
     }
@@ -248,7 +288,7 @@ impl Raster {
         pyramid: &wgpu::TextureView,
     ) {
         let device = &recorder.gpu.device;
-        let lists = &self.lists;
+        let (lists, detail) = (&self.lists, &self.detail);
         let cull = bind::group(
             device,
             &self.cull_layout,
@@ -269,7 +309,8 @@ impl Raster {
             &[
                 lists.counters.as_entire_binding(),
                 lists.arguments.as_entire_binding(),
-                view.capacity.as_entire_binding(),
+                view.room.as_entire_binding(),
+                detail.store.cache.as_entire_binding(),
             ],
         );
         let sort = bind::group(
@@ -280,6 +321,10 @@ impl Raster {
                 lists.quads.as_entire_binding(),
                 lists.cubes.as_entire_binding(),
                 view.sort.as_entire_binding(),
+                detail.store.work.as_entire_binding(),
+                detail.store.generated.as_entire_binding(),
+                detail.store.cache.as_entire_binding(),
+                detail.store.kept.as_entire_binding(),
             ],
         );
 
@@ -302,9 +347,32 @@ impl Raster {
             pass.set_pipeline(&self.classify_loose);
             pass.dispatch_workgroups(groups.min(256), groups.div_ceil(256), 1);
         }
+        if view.detailed {
+            pass.set_pipeline(&self.prepare_detail);
+            pass.set_bind_group(0, &arguments, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+            pass.set_bind_group(0, &self.world, &[]);
+            for step in [&detail.claim, &detail.admit] {
+                pass.set_pipeline(step);
+                pass.dispatch_workgroups_indirect(&lists.arguments, WISHES);
+            }
+            pass.set_pipeline(&self.prepare_evaluate);
+            pass.set_bind_group(0, &arguments, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+            pass.set_bind_group(0, &self.world, &[]);
+            for (step, place) in [(&detail.evaluate, EVALUATE), (&detail.expand, EXPAND)] {
+                pass.set_pipeline(step);
+                pass.dispatch_workgroups_indirect(&lists.arguments, place);
+            }
+        }
         pass.set_pipeline(&self.prepare_draws);
         pass.set_bind_group(0, &arguments, &[]);
         pass.dispatch_workgroups(1, 1, 1);
+    }
+
+    /// Compteurs de la dernière vue triée.
+    pub fn counters(&self) -> &wgpu::Buffer {
+        &self.lists.counters
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, view: &ViewBuffers) {
@@ -326,15 +394,27 @@ impl Raster {
         pass.set_bind_group(0, &self.world, &[]);
         pass.set_bind_group(1, &view.group, &[]);
         pass.set_pipeline(quads);
-        pass.set_bind_group(2, &self.quad_list, &[]);
-        pass.draw_indirect(&self.lists.arguments, 16);
+        pass.set_bind_group(2, &self.list_groups[0], &[]);
+        pass.draw_indirect(&self.lists.arguments, DRAW_QUADS);
         pass.set_pipeline(cubes);
-        pass.set_bind_group(2, &self.cube_list, &[]);
-        pass.draw_indirect(&self.lists.arguments, 32);
+        pass.set_bind_group(2, &self.list_groups[1], &[]);
+        pass.draw_indirect(&self.lists.arguments, DRAW_CUBES);
     }
 }
 
 impl Lists {
+    fn groups(
+        &self,
+        gpu: &Gpu,
+        layout: &wgpu::BindGroupLayout,
+        detail: &Detail,
+    ) -> [wgpu::BindGroup; 2] {
+        let generated = detail.store.generated.as_entire_binding();
+        [&self.quads, &self.cubes].map(|list| {
+            bind::group(&gpu.device, layout, &[list.as_entire_binding(), generated.clone()])
+        })
+    }
+
     fn new(gpu: &Gpu, capacity: u32) -> Self {
         let buffer = |label, size, usage| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -348,8 +428,12 @@ impl Lists {
         Self {
             quads: buffer("vignettes", list, BufferUsages::empty()),
             cubes: buffer("cubes", list, BufferUsages::empty()),
-            counters: buffer("compteurs", 16, BufferUsages::COPY_DST | BufferUsages::COPY_SRC),
-            arguments: buffer("arguments", 48, BufferUsages::INDIRECT | BufferUsages::COPY_SRC),
+            counters: buffer(
+                "compteurs",
+                COUNTERS,
+                BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+            ),
+            arguments: buffer("arguments", 96, BufferUsages::INDIRECT | BufferUsages::COPY_SRC),
             capacity,
         }
     }
