@@ -43,6 +43,10 @@ pub(crate) struct Moment {
 const CLOCK_LOOP: f64 = 3600.0;
 
 impl ViewUniform {
+    pub fn clock(time: f64) -> f32 {
+        time.rem_euclid(CLOCK_LOOP) as f32
+    }
+
     pub fn new(now: &Moment, past: &Moment, spacing: f32, frame: u32, stochastic: bool) -> Self {
         let camera = &now.camera;
         let steady = camera.clip(now.size);
@@ -53,7 +57,7 @@ impl ViewUniform {
             Projection::Perspective { fov, near } => (near, 0.0, (fov * 0.5).tan(), 0),
             Projection::Flat { height, reach } => (0.0, reach, height * 0.5, VIEW_FLAT),
         };
-        let time = now.time.rem_euclid(CLOCK_LOOP);
+        let elapsed = (now.time - past.time).clamp(0.0, 0.1) as f32;
         Self {
             clip: Mat4::from_translation(nudge) * steady,
             steady,
@@ -65,8 +69,8 @@ impl ViewUniform {
             focal: camera.focal(now.size),
             near,
             spacing,
-            time: time as f32,
-            past_time: (time - (now.time - past.time).clamp(0.0, 0.1)) as f32,
+            time: Self::clock(now.time),
+            past_time: Self::clock(now.time) - elapsed,
             frame,
             eye: camera.position.as_vec3(),
             flags: flat | if stochastic { VIEW_STOCHASTIC } else { 0 },

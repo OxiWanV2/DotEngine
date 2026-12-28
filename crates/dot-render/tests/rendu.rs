@@ -1,53 +1,14 @@
 #![allow(clippy::unwrap_used)]
 
+mod commun;
+
 use dot_core::voxel::voxel_model;
 use dot_core::{Primitive, Transform};
-use dot_format::{Dot, Material, Model, Shape};
-use dot_render::{
-    Camera, Canvas, FreeDot, Gpu, Grade, Image, Instance, Renderer, Scene, Settings, Smoothing,
-};
+use dot_format::{Dot, Material, Shape};
+use dot_render::{Camera, Canvas, FreeDot, Grade, Instance, Scene, Smoothing};
 use glam::{DVec3, IVec3, Vec2, Vec3};
 
-const WIDTH: u32 = 320;
-const HEIGHT: u32 = 240;
-
-/// Les tests d'image sont ignorés sur une machine sans aucun pilote graphique.
-fn open() -> Option<Gpu> {
-    Gpu::headless().inspect_err(|error| eprintln!("test ignoré : {error}")).ok()
-}
-
-fn renderer(gpu: &Gpu) -> Renderer {
-    let settings =
-        Settings { max_visible: 1 << 20, smoothing: Smoothing::Off, ..Settings::default() };
-    Renderer::new(gpu, Canvas::FORMAT, settings)
-}
-
-fn shoot(renderer: &mut Renderer, scene: &Scene, frames: u32) -> Image {
-    let gpu = renderer.gpu().clone();
-    let canvas = Canvas::new(&gpu, WIDTH, HEIGHT);
-    for _ in 0..frames {
-        renderer.render(scene, &canvas.view, canvas.size());
-    }
-    canvas.read(&gpu).unwrap()
-}
-
-/// Un modèle sans éclairage : la couleur affichée est exactement celle des points.
-fn unlit(dots: Vec<Dot>) -> Model {
-    let mut model = Model::from_dots(dots);
-    model.materials[0].lit = false;
-    model
-}
-
-fn share(image: &Image, mut test: impl FnMut([u8; 4]) -> bool) -> f32 {
-    let count = image.pixels.as_chunks::<4>().0.iter().filter(|pixel| test(**pixel)).count();
-    count as f32 / (image.width * image.height) as f32
-}
-
-const GREEN: [u8; 4] = [40, 200, 60, 255];
-
-fn is_green(pixel: [u8; 4]) -> bool {
-    pixel[1] > 150 && pixel[0] < 90
-}
+use commun::{GREEN, HEIGHT, WIDTH, is_green, open, renderer, share, shoot, unlit};
 
 #[test]
 fn une_surface_reste_pleine_a_toutes_les_distances() {

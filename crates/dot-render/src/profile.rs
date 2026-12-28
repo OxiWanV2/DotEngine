@@ -113,14 +113,14 @@ impl Profiler {
             }
             if let Ok(bytes) = readback.buffer.get_mapped_range(..) {
                 let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&bytes);
-                self.latest = readback
-                    .names
-                    .iter()
-                    .zip(ticks.as_chunks::<2>().0)
-                    .map(|(name, [start, end])| {
-                        (*name, end.saturating_sub(*start) as f32 * self.period * 1.0e-6)
-                    })
-                    .collect();
+                self.latest.clear();
+                for (name, [start, end]) in readback.names.iter().zip(ticks.as_chunks::<2>().0) {
+                    let time = end.saturating_sub(*start) as f32 * self.period * 1.0e-6;
+                    match self.latest.iter_mut().find(|(known, _)| known == name) {
+                        Some((_, total)) => *total += time,
+                        None => self.latest.push((name, time)),
+                    }
+                }
             }
             readback.buffer.unmap();
             readback.state.store(FREE, Ordering::Release);

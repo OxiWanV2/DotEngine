@@ -1,8 +1,10 @@
 //! Rendu de points : niveau de détail continu, masquage, tracé et éclairage sur GPU.
 
 mod bind;
+mod bloom;
 mod camera;
 mod capture;
+mod environment;
 mod gpu;
 mod heap;
 mod library;
@@ -13,13 +15,17 @@ mod renderer;
 mod scene;
 mod screen;
 mod select;
+mod shadows;
 mod shapes;
+mod sky;
 mod targets;
 mod view;
 
 pub use camera::{Camera, Projection, look_rotation};
 pub use capture::{Canvas, Image};
+pub use environment::{Environment, Fog, Lamp, Sun};
 pub use gpu::{Gpu, RenderError, Result};
 pub use renderer::{Renderer, Settings, Smoothing, Stats};
 pub use scene::{FreeDot, Grade, Instance, Look, ModelId, Pose, Scene};
+pub use sky::Sky;
 pub use wgpu;

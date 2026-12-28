@@ -1,9 +1,10 @@
 use wgpu::{TextureFormat, TextureUsages};
 
 use crate::bind::{self, COMPUTE, Slot};
+use crate::bloom::BloomChain;
 use crate::gpu::Gpu;
-use crate::post::{DISTANCE, HDR, History, SOURCE};
-use crate::raster::{ALBEDO, NORMAL, SURFACE, VELOCITY};
+use crate::post::{HDR, History, OCCLUSION, SOURCE};
+use crate::raster::{ALBEDO, DISTANCE, NORMAL, SURFACE, VELOCITY};
 
 pub(crate) fn texture(
     gpu: &Gpu,
@@ -34,10 +35,15 @@ pub(crate) struct Targets {
     pub normal: wgpu::TextureView,
     pub surface: wgpu::TextureView,
     pub velocity: wgpu::TextureView,
+    /// Profondeur réelle des points : celle du test de visibilité est déformée pour départager
+    /// deux voisins.
+    pub exact: wgpu::TextureView,
     /// Profondeur une fois les trous comblés, et le voisin dont provient chaque pixel.
     pub distance: wgpu::TextureView,
     pub source: wgpu::TextureView,
+    pub occlusion: wgpu::TextureView,
     pub light: wgpu::TextureView,
+    pub bloom: BloomChain,
     pub pyramid: Pyramid,
     pub history: History,
 }
@@ -55,9 +61,12 @@ impl Targets {
             normal: target("normale", NORMAL),
             surface: target("surface", SURFACE),
             velocity: target("vitesse", VELOCITY),
+            exact: target("profondeur réelle", DISTANCE),
             source: target("provenance", SOURCE),
+            occlusion: target("occlusion", OCCLUSION),
             light: target("lumière", HDR),
-            depth: target("profondeur", TextureFormat::Depth32Float),
+            bloom: BloomChain::new(gpu, size),
+            depth: target("visibilité", TextureFormat::Depth32Float),
             pyramid: builder.create(gpu, size, &distance),
             distance,
             history: History::new(gpu, size),
@@ -69,6 +78,8 @@ impl Targets {
 #[derive(Debug)]
 pub(crate) struct Pyramid {
     pub whole: wgpu::TextureView,
+    /// Texture vide, pour une vue qui n'a pas de pyramide.
+    pub blank: wgpu::TextureView,
     pub size: (u32, u32),
     steps: Vec<(wgpu::BindGroup, (u32, u32))>,
 }
@@ -125,7 +136,7 @@ impl PyramidBuilder {
                 (group, ((base.0 >> level).max(1), (base.1 >> level).max(1)))
             })
             .collect();
-        Pyramid { whole: whole.create_view(&Default::default()), size: base, steps }
+        Pyramid { whole: whole.create_view(&Default::default()), blank, size: base, steps }
     }
 
     pub fn build(&self, pass: &mut wgpu::ComputePass<'_>, pyramid: &Pyramid) {

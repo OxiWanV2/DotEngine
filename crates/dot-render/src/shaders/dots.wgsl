@@ -10,6 +10,9 @@
 @group(1) @binding(3) var<storage, read> batches: array<Batch>;
 @group(1) @binding(4) var<storage, read> loose: array<Loose>;
 
+// En dessous, une police cube ne se distingue plus d'un disque de même surface.
+const CUBE_PIXELS = 2.5;
+
 struct Dot {
     // Relatif à la caméra.
     position: vec3f,

@@ -16,9 +16,6 @@ struct Lists {
 @group(2) @binding(2) var<storage, read_write> cubes: array<u32>;
 @group(2) @binding(3) var<uniform> lists: Lists;
 
-// En dessous, une police cube ne se distingue plus d'un disque de même surface.
-const CUBE_PIXELS = 2.5;
-
 var<workgroup> quad_count: atomic<u32>;
 var<workgroup> cube_count: atomic<u32>;
 var<workgroup> near_quads: array<u32, BATCH_DOTS>;

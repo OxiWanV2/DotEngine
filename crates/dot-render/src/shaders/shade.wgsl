@@ -1,20 +1,101 @@
-@group(0) @binding(6) var<uniform> grade: Grade;
+@group(0) @binding(12) var occlusion_map: texture_2d<f32>;
+@group(0) @binding(13) var<uniform> grade: Grade;
+
+// Moyenne de l'occlusion sur les pixels voisins de la même surface.
+fn smooth_occlusion(pixel: vec2i, along: f32) -> vec2f {
+    let last = vec2i(view.size) - 1;
+    var total = vec2f(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < 9; i++) {
+        let other = clamp(pixel + vec2i(i % 3 - 1, i / 3 - 1) * 2, vec2i(0), last);
+        let depth = textureLoad(depth_map, other, 0).r;
+        let there = dot(position_at(vec2f(other) + 0.5, max(depth, 1.0e-7)), view.forward.xyz);
+        let share = max(1.0 - abs(there - along) / (0.03 * along + 4.0 * along / view.focal), 1.0e-3);
+        total += textureLoad(occlusion_map, other, 0).rg * share;
+        weight += share;
+    }
+    return total / weight;
+}
+
+// Relief tiré de la seule profondeur, pour les nuages de points sans normale.
+fn depth_relief(pixel: vec2i, along: f32) -> f32 {
+    let last = vec2i(view.size) - 1;
+    let ring = array(vec2i(2, 0), vec2i(-2, 0), vec2i(0, 2), vec2i(0, -2),
+        vec2i(1, 1), vec2i(-1, 1), vec2i(1, -1), vec2i(-1, -1));
+    var drop = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let other = clamp(pixel + ring[i], vec2i(0), last);
+        let depth = textureLoad(depth_map, other, 0).r;
+        let there = dot(position_at(vec2f(other) + 0.5, max(depth, 1.0e-7)), view.forward.xyz);
+        drop += clamp(log2(max(along, 1.0e-4) / max(there, 1.0e-4)), 0.0, 0.2);
+    }
+    return exp(-drop * 6.0);
+}
+
+fn background(direction: vec3f) -> vec3f {
+    if (ambiance.flags & PLAIN_SKY) != 0u {
+        let color = ambiance.background.rgb;
+        return select(color, untone(color), (grade.flags & GRADE_TONE) != 0u) / grade.exposure;
+    }
+    var color = sky_at(direction, 0.0);
+    let edge = ambiance.sun.w;
+    let disc = smoothstep(edge - (1.0 - edge) * 0.15, edge, dot(direction, ambiance.sun.xyz));
+    if direction.y > -0.02 {
+        color += ambiance.sun_color.rgb * disc * 40.0;
+    }
+    return color;
+}
 
 @fragment
 fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let pixel = vec2i(position.xy);
-    if textureLoad(depth_map, pixel, 0).r <= 0.0 {
-        return vec4f(vec3f(0.02, 0.025, 0.035), 1.0);
+    let flat_view = (view.flags & VIEW_FLAT) != 0u;
+    let ray = normalize(view_ray(position.xy));
+    let depth = textureLoad(depth_map, pixel, 0).r;
+    if depth <= 0.0 {
+        let sky = background(ray);
+        if (ambiance.flags & PLAIN_SKY) != 0u {
+            return vec4f(sky, 1.0);
+        }
+        return vec4f(add_fog(sky, ray, 1.0e6), 1.0);
     }
+
     let source = source_pixel(pixel);
     let albedo = textureLoad(albedo_map, source, 0).rgb;
     let packed = textureLoad(normal_map, source, 0);
-    if packed.w < 0.5 && packed.w > 0.1 {
+    let surface = textureLoad(surface_map, source, 0);
+    let emission = albedo * (exp2(surface.z * 14.0) - 1.0);
+    let p = position_at(position.xy, depth);
+    let away = select(length(p), 0.0, flat_view);
+    if packed.w > 0.1 && packed.w < 0.5 {
         let shown = select(albedo, untone(albedo), (grade.flags & GRADE_TONE) != 0u);
-        return vec4f(shown / grade.exposure, 1.0);
+        return vec4f(add_fog(shown / grade.exposure + emission, ray, away), 1.0);
     }
-    let normal = normalize(packed.xyz * 2.0 - 1.0);
-    let sun = max(dot(normal, normalize(vec3f(0.5, 0.8, 0.35))), 0.0);
-    let sky = mix(vec3f(0.16, 0.14, 0.12), vec3f(0.32, 0.38, 0.48), normal.y * 0.5 + 0.5);
-    return vec4f(albedo * (sun * vec3f(1.0, 0.94, 0.84) + sky), 1.0);
+
+    let along = dot(p, view.forward.xyz);
+    let eye = select(-ray, -view.forward.xyz, flat_view);
+    let shaded = smooth_occlusion(pixel, along);
+    var skin = Skin(albedo, eye, max(surface.x, 0.045), surface.y, surface.w);
+    var color = emission;
+    if packed.w > 0.5 {
+        skin.normal = normalize(packed.xyz * 2.0 - 1.0);
+        let sun = sun_visibility(p, skin.normal, position.xy) * shaded.g;
+        color += ambiance.sun_color.rgb * sun * reflect_light(skin, eye, ambiance.sun.xyz);
+        // Les recoins clairs renvoient plus de lumière que les recoins sombres.
+        let open = shaded.r;
+        let bounced = max(vec3f(open), ((open * (2.0404 * albedo - 0.3324) - 4.7951 * albedo + 0.6417) * open + 2.7552 * albedo + 0.6903) * open);
+        let through = ambient_at(-skin.normal) * skin.translucency * 0.5;
+        let soft = ambient_at(skin.normal) * (1.0 - 0.5 * skin.translucency) + through;
+        color += albedo * (1.0 - skin.metallic) * soft * bounced;
+        color += reflect_sky(skin, eye, open);
+    } else {
+        let relief = depth_relief(pixel, along);
+        let sun = sun_visibility(p, eye, position.xy);
+        let around = 0.5 * (ambient_at(vec3f(0.0, 1.0, 0.0)) + ambient_at(eye));
+        color += albedo * relief * (around + ambiance.sun_color.rgb * sun * 0.45);
+    }
+    for (var i = 0u; i < ambiance.lamps; i++) {
+        color += lamp_light(lamps[i], p, skin, eye);
+    }
+    return vec4f(add_fog(color, ray, away), 1.0);
 }

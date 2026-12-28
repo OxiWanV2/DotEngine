@@ -2,20 +2,24 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::{BindingResource, BufferUsages, TextureFormat, TextureUsages};
 
 use crate::bind::{self, Slot};
+use crate::bloom::Bloom;
+use crate::environment::Ambiance;
 use crate::gpu::Gpu;
 use crate::profile::Recorder;
-use crate::raster::ViewBuffers;
+use crate::raster::{DISTANCE, ViewBuffers};
 use crate::renderer::Smoothing;
 use crate::scene::Grade;
 use crate::screen::ScreenPass;
+use crate::shadows::Shadows;
 use crate::targets::{Targets, texture};
 
 const SCENE: &str = include_str!("shaders/scene.wgsl");
 const SURFACE: &str = include_str!("shaders/surface.wgsl");
+const AMBIANCE: &str = include_str!("shaders/ambiance.wgsl");
 const TONE: &str = include_str!("shaders/tone.wgsl");
 
 pub(crate) const HDR: TextureFormat = TextureFormat::Rgba16Float;
-pub(crate) const DISTANCE: TextureFormat = TextureFormat::R32Float;
+pub(crate) const OCCLUSION: TextureFormat = TextureFormat::Rg8Unorm;
 pub(crate) const SOURCE: TextureFormat = TextureFormat::R8Uint;
 
 const GRADE_TONE: u32 = 1;
@@ -30,6 +34,9 @@ struct GradeUniform {
     contrast: f32,
     saturation: f32,
     flags: u32,
+    bloom: f32,
+    vignette: f32,
+    unused: [f32; 2],
 }
 
 #[repr(C)]
@@ -44,12 +51,15 @@ struct SettleUniform {
 #[derive(Debug)]
 pub(crate) struct Post {
     holes: ScreenPass,
+    occlusion: ScreenPass,
+    bloom: Bloom,
     shade: ScreenPass,
     settle: ScreenPass,
     grade: ScreenPass,
     grade_uniform: wgpu::Buffer,
     settle_uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    sky_sampler: wgpu::Sampler,
     encode: bool,
 }
 
@@ -88,14 +98,32 @@ impl Post {
                 gpu,
                 "trous",
                 &[SCENE, include_str!("shaders/holes.wgsl")],
-                &[Uniform, Depth, Texel],
+                &[Uniform, Texel, Texel],
                 &[DISTANCE, SOURCE],
             ),
+            occlusion: ScreenPass::new(
+                gpu,
+                "occlusion",
+                &[SCENE, SURFACE, AMBIANCE, include_str!("shaders/occlusion.wgsl")],
+                &[Uniform, Texel, Integer, Texel, Texel, Texel, Uniform],
+                &[OCCLUSION],
+            ),
+            bloom: Bloom::new(gpu),
             shade: ScreenPass::new(
                 gpu,
                 "éclairage",
-                &[SCENE, SURFACE, TONE, include_str!("shaders/shade.wgsl")],
-                &[Uniform, Texel, Integer, Texel, Texel, Texel, Uniform],
+                &[
+                    SCENE,
+                    SURFACE,
+                    AMBIANCE,
+                    include_str!("shaders/light.wgsl"),
+                    TONE,
+                    include_str!("shaders/shade.wgsl"),
+                ],
+                &[
+                    Uniform, Texel, Integer, Texel, Texel, Texel, Uniform, Read, Filtered, Sampler,
+                    DepthArray, Comparison, Texel, Uniform,
+                ],
                 &[HDR],
             ),
             settle: ScreenPass::new(
@@ -109,11 +137,19 @@ impl Post {
                 gpu,
                 "étalonnage",
                 &[SCENE, TONE, include_str!("shaders/grade.wgsl")],
-                &[Texel, Uniform],
+                &[Texel, Uniform, Filtered, Sampler],
                 &[format],
             ),
             grade_uniform: uniform("étalonnage", size_of::<GradeUniform>()),
             settle_uniform: uniform("accumulation", size_of::<SettleUniform>()),
+            sky_sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("ciel"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..Default::default()
+            }),
             sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("lissage"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -128,7 +164,7 @@ impl Post {
     pub fn fill_holes(&self, recorder: &mut Recorder<'_>, view: &ViewBuffers, targets: &Targets) {
         let resources = [
             view.uniform.as_entire_binding(),
-            bind::view(&targets.depth),
+            bind::view(&targets.exact),
             bind::view(&targets.albedo),
         ];
         let outputs = [&targets.distance, &targets.source];
@@ -140,6 +176,8 @@ impl Post {
         recorder: &mut Recorder<'_>,
         view: &ViewBuffers,
         targets: &Targets,
+        ambiance: &Ambiance,
+        shadows: &Shadows,
         grade: &Grade,
     ) {
         let flag = |condition, bit| if condition { bit } else { 0 };
@@ -148,6 +186,9 @@ impl Post {
             contrast: grade.contrast,
             saturation: grade.saturation,
             flags: flag(grade.tone, GRADE_TONE) | flag(self.encode, GRADE_ENCODE),
+            bloom: grade.bloom,
+            vignette: grade.vignette,
+            unused: [0.0; 2],
         };
         recorder.gpu.queue.write_buffer(&self.grade_uniform, 0, bytemuck::bytes_of(&uniform));
         let resources = [
@@ -157,8 +198,16 @@ impl Post {
             bind::view(&targets.albedo),
             bind::view(&targets.normal),
             bind::view(&targets.surface),
+            ambiance.uniform.as_entire_binding(),
+            ambiance.lamps.buffer.as_entire_binding(),
+            bind::view(&ambiance.sky),
+            BindingResource::Sampler(&self.sky_sampler),
+            bind::view(&shadows.map),
+            BindingResource::Sampler(&shadows.sampler),
+            bind::view(&targets.occlusion),
             self.grade_uniform.as_entire_binding(),
         ];
+        self.occlusion.run(recorder, &resources[..7], &[&targets.occlusion]);
         self.shade.run(recorder, &resources, &[&targets.light]);
     }
 
@@ -169,6 +218,7 @@ impl Post {
         view: &ViewBuffers,
         targets: &mut Targets,
         smoothing: Smoothing,
+        bloom: bool,
         output: &wgpu::TextureView,
     ) {
         if smoothing != Smoothing::Off {
@@ -201,7 +251,15 @@ impl Post {
             Smoothing::Off => &targets.light,
             _ => &targets.history.images[targets.history.latest],
         };
-        let resources = [bind::view(image), self.grade_uniform.as_entire_binding()];
+        if bloom {
+            self.bloom.run(recorder, &targets.bloom, image, &self.sampler);
+        }
+        let resources = [
+            bind::view(image),
+            self.grade_uniform.as_entire_binding(),
+            bind::view(targets.bloom.image()),
+            BindingResource::Sampler(&self.sampler),
+        ];
         self.grade.run(recorder, &resources, &[output]);
     }
 }

@@ -16,6 +16,7 @@ pub(crate) const ALBEDO: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 pub(crate) const NORMAL: TextureFormat = TextureFormat::Rgb10a2Unorm;
 pub(crate) const SURFACE: TextureFormat = TextureFormat::Rgba8Unorm;
 pub(crate) const VELOCITY: TextureFormat = TextureFormat::Rg16Float;
+pub(crate) const DISTANCE: TextureFormat = TextureFormat::R32Float;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -55,6 +56,8 @@ pub(crate) struct Raster {
     classify_loose: wgpu::ComputePipeline,
     quads: wgpu::RenderPipeline,
     cubes: wgpu::RenderPipeline,
+    quads_depth: wgpu::RenderPipeline,
+    cubes_depth: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     lists: Lists,
     quad_list: wgpu::BindGroup,
@@ -145,6 +148,7 @@ impl ViewBuffers {
 impl Raster {
     pub fn new(gpu: &Gpu, capacity: u32) -> Self {
         let device = &gpu.device;
+        use PrimitiveTopology::{TriangleList, TriangleStrip};
         use Slot::*;
         let both = COMPUTE | DRAW;
         let world_layout =
@@ -169,13 +173,13 @@ impl Raster {
             bind::shader(device, "points", &[SCENE, DOTS, include_str!("shaders/splat.wgsl")]);
 
         let sort_groups = [&world_layout, &view_layout, &sort_layout];
-        let targets = [ALBEDO, NORMAL, SURFACE, VELOCITY].map(bind::opaque);
-        let paint = |vertex, fragment, topology| {
+        let targets = [ALBEDO, NORMAL, SURFACE, VELOCITY, DISTANCE].map(bind::opaque);
+        let paint = |vertex, fragment, topology, targets: &[_]| {
             Paint {
                 module: &splat,
                 vertex,
                 fragment: Some(fragment),
-                targets: &targets,
+                targets,
                 depth: Some(bind::nearest_wins()),
                 topology,
             }
@@ -197,8 +201,10 @@ impl Raster {
             prepare_draws: bind::compute(device, &[&arguments_layout], &arguments, "prepare_draws"),
             classify: bind::compute(device, &sort_groups, &classify, "classify"),
             classify_loose: bind::compute(device, &sort_groups, &classify, "classify_loose"),
-            quads: paint("quad", "paint", PrimitiveTopology::TriangleStrip),
-            cubes: paint("cube", "paint_cube", PrimitiveTopology::TriangleList),
+            quads: paint("quad", "paint", TriangleStrip, &targets),
+            cubes: paint("cube", "paint_cube", TriangleList, &targets),
+            quads_depth: paint("quad_shadow", "paint_shadow", TriangleStrip, &[]),
+            cubes_depth: paint("cube_shadow", "paint_shadow", TriangleList, &[]),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("polices"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -302,12 +308,27 @@ impl Raster {
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, view: &ViewBuffers) {
+        self.draw_with(pass, view, &self.quads, &self.cubes);
+    }
+
+    /// Ne remplit que la profondeur, pour une carte d'ombre.
+    pub fn draw_depth(&self, pass: &mut wgpu::RenderPass<'_>, view: &ViewBuffers) {
+        self.draw_with(pass, view, &self.quads_depth, &self.cubes_depth);
+    }
+
+    fn draw_with(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        view: &ViewBuffers,
+        quads: &wgpu::RenderPipeline,
+        cubes: &wgpu::RenderPipeline,
+    ) {
         pass.set_bind_group(0, &self.world, &[]);
         pass.set_bind_group(1, &view.group, &[]);
-        pass.set_pipeline(&self.quads);
+        pass.set_pipeline(quads);
         pass.set_bind_group(2, &self.quad_list, &[]);
         pass.draw_indirect(&self.lists.arguments, 16);
-        pass.set_pipeline(&self.cubes);
+        pass.set_pipeline(cubes);
         pass.set_bind_group(2, &self.cube_list, &[]);
         pass.draw_indirect(&self.lists.arguments, 32);
     }
