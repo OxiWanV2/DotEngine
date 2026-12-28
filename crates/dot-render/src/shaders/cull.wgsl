@@ -22,7 +22,7 @@ struct Cull {
 @group(0) @binding(7) var pyramid: texture_2d<f32>;
 
 // Le voisinage est élargi de ce que la caméra a pu découvrir depuis l'image précédente.
-fn is_hidden(node: Node, instance: Instance) -> bool {
+fn is_hidden(node: Node, instance: Instance, pad: f32) -> bool {
     if cull.pyramid.x == 0u {
         return false;
     }
@@ -31,8 +31,7 @@ fn is_hidden(node: Node, instance: Instance) -> bool {
     var nearest = 0.0;
     for (var i = 0u; i < 8u; i++) {
         let corner = vec3f(vec3u(i & 1u, i >> 1u & 1u, i >> 2u));
-        // La marge couvre le rayon des points posés au bord du nœud.
-        let spot = node.low + (corner * 1.02 - 0.01) * node.size;
+        let spot = node.low - pad + corner * (node.size + 2.0 * pad);
         let clip = view.past * vec4f(vec4f(spot, 1.0) * instance.past, 1.0);
         if clip.w <= view.near {
             return false;
@@ -77,7 +76,8 @@ fn cull_draws(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let draw = draws[id.x];
-    if is_hidden(nodes[draw.node], instances[draw.instance]) {
+    let pad = exp2(f32(draw.flags >> 16u) / 512.0 - 32.0);
+    if is_hidden(nodes[draw.node], instances[draw.instance], pad) {
         return;
     }
     let count = (draw.count + BATCH_DOTS - 1u) / BATCH_DOTS;

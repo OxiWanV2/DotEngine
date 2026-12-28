@@ -1,4 +1,4 @@
-@group(0) @binding(0) var depth: texture_depth_2d;
+@group(0) @binding(0) var depth: texture_2d<f32>;
 @group(0) @binding(1) var finer: texture_2d<f32>;
 @group(0) @binding(2) var coarser: texture_storage_2d<r32float, write>;
 
@@ -12,7 +12,7 @@ fn first_level(@builtin(global_invocation_id) id: vec3u) {
     var farthest = 1.0;
     for (var i = 0u; i < 4u; i++) {
         let texel = min(id.xy * 2u + vec2u(i & 1u, i >> 1u), last);
-        farthest = min(farthest, textureLoad(depth, texel, 0));
+        farthest = min(farthest, textureLoad(depth, texel, 0).r);
     }
     textureStore(coarser, id.xy, vec4f(farthest));
 }

@@ -5,6 +5,7 @@ use crate::bind::{self, COMPUTE, DRAW, Paint, Slot};
 use crate::gpu::Gpu;
 use crate::heap::FrameBuffer;
 use crate::library::Library;
+use crate::profile::Recorder;
 use crate::select::Selection;
 use crate::view::ViewUniform;
 
@@ -234,14 +235,13 @@ impl Raster {
     /// Écarte les nœuds masqués puis répartit les points visibles par mode de tracé.
     pub fn sort(
         &self,
-        gpu: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
-        timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
+        recorder: &mut Recorder<'_>,
+        label: &'static str,
         library: &Library,
         view: &ViewBuffers,
         pyramid: &wgpu::TextureView,
     ) {
-        let device = &gpu.device;
+        let device = &recorder.gpu.device;
         let lists = &self.lists;
         let cull = bind::group(
             device,
@@ -277,11 +277,8 @@ impl Raster {
             ],
         );
 
-        encoder.clear_buffer(&lists.counters, 0, None);
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("tri"),
-            timestamp_writes: timestamps,
-        });
+        recorder.encoder.clear_buffer(&lists.counters, 0, None);
+        let mut pass = recorder.compute(label);
         pass.set_pipeline(&self.cull);
         pass.set_bind_group(0, &cull, &[]);
         pass.dispatch_workgroups(view.draw_count.div_ceil(64), 1, 1);

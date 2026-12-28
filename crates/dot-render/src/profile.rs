@@ -68,7 +68,7 @@ impl Profiler {
         Some((queries, index * 2))
     }
 
-    pub fn compute(&mut self, name: &'static str) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+    fn compute(&mut self, name: &'static str) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
         self.span(name).map(|(query_set, first)| wgpu::ComputePassTimestampWrites {
             query_set,
             beginning_of_pass_write_index: Some(first),
@@ -76,7 +76,7 @@ impl Profiler {
         })
     }
 
-    pub fn render(&mut self, name: &'static str) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    fn render(&mut self, name: &'static str) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
         self.span(name).map(|(query_set, first)| wgpu::RenderPassTimestampWrites {
             query_set,
             beginning_of_pass_write_index: Some(first),
@@ -84,8 +84,9 @@ impl Profiler {
         })
     }
 
-    /// Clôt les mesures de l'image. La valeur rendue est à passer à [`Profiler::collect`].
-    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<usize> {
+    /// Clôt les mesures de l'image. La valeur rendue est à passer à `collect` une fois les
+    /// commandes envoyées.
+    fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<usize> {
         let names = std::mem::take(&mut self.names);
         let queries = self.queries.as_ref()?;
         let slot = self.ring.iter().position(|r| r.state.load(Ordering::Acquire) == FREE)?;
@@ -98,7 +99,7 @@ impl Profiler {
         Some(slot)
     }
 
-    pub fn collect(&mut self, slot: Option<usize>) {
+    fn collect(&mut self, slot: Option<usize>) {
         if let Some(readback) = slot.map(|slot| &self.ring[slot]) {
             readback.state.store(WAITING, Ordering::Release);
             let state = readback.state.clone();
@@ -130,4 +131,58 @@ impl Profiler {
     pub fn latest(&self) -> &[(&'static str, f32)] {
         &self.latest
     }
+}
+
+/// Commandes d'une image en cours d'écriture, chronométrées passe par passe.
+pub(crate) struct Recorder<'a> {
+    pub gpu: &'a Gpu,
+    pub encoder: wgpu::CommandEncoder,
+    profiler: &'a mut Profiler,
+}
+
+impl<'a> Recorder<'a> {
+    pub fn new(gpu: &'a Gpu, profiler: &'a mut Profiler) -> Self {
+        Self { gpu, encoder: gpu.device.create_command_encoder(&Default::default()), profiler }
+    }
+
+    pub fn compute(&mut self, label: &'static str) -> wgpu::ComputePass<'_> {
+        self.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: self.profiler.compute(label),
+        })
+    }
+
+    pub fn render(
+        &mut self,
+        label: &'static str,
+        colors: &[Option<wgpu::RenderPassColorAttachment<'_>>],
+        depth: Option<wgpu::RenderPassDepthStencilAttachment<'_>>,
+    ) -> wgpu::RenderPass<'_> {
+        self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: colors,
+            depth_stencil_attachment: depth,
+            timestamp_writes: self.profiler.render(label),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    }
+
+    pub fn submit(mut self) {
+        let slot = self.profiler.resolve(&mut self.encoder);
+        self.gpu.queue.submit([self.encoder.finish()]);
+        self.profiler.collect(slot);
+    }
+}
+
+pub(crate) fn attach(
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+) -> Option<wgpu::RenderPassColorAttachment<'_>> {
+    Some(wgpu::RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+    })
 }

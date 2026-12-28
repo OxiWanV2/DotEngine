@@ -70,6 +70,11 @@ impl Lens {
     }
 }
 
+/// Rayon des points sur seize bits, en échelle logarithmique et arrondi au-dessus.
+fn pack_pad(pad: f32) -> u32 {
+    ((pad.log2() + 32.0) * 512.0).ceil().clamp(0.0, 65535.0) as u32
+}
+
 fn rows(matrix: &Affine3A) -> [Vec4; 3] {
     let transposed = matrix.matrix3.transpose();
     let shift = matrix.translation;
@@ -181,7 +186,7 @@ impl Selection {
                         node: model.first_node + index,
                         instance: instance_index,
                         count,
-                        flags: if node.is_root { DRAW_ROOT } else { 0 },
+                        flags: pack_pad(node.pad) << 16 | u32::from(node.is_root) * DRAW_ROOT,
                     });
                     self.batches += count.div_ceil(BATCH_DOTS);
                     self.dots += u64::from(count);

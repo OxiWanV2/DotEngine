@@ -1,17 +1,27 @@
 use dot_core::pack::pack_normal;
 use dot_format::{Material, Model, Shape};
 use glam::Vec2;
-use wgpu::PrimitiveTopology;
 
-use crate::bind::{self, DRAW, Paint, Slot};
 use crate::gpu::{Gpu, Result};
 use crate::library::Library;
-use crate::profile::Profiler;
+use crate::post::Post;
+use crate::profile::{Profiler, Recorder, attach};
 use crate::raster::{GpuLoose, Raster, ViewBuffers};
 use crate::scene::{FreeDot, Look, ModelId, Scene};
 use crate::select::{Lens, Selection};
 use crate::targets::{PyramidBuilder, Targets};
 use crate::view::{Moment, ViewUniform};
+
+/// Lissage de l'image dans le temps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Smoothing {
+    Off,
+    /// Suit les mouvements, pour un jeu.
+    #[default]
+    Temporal,
+    /// Moyenne exacte d'images successives, pour une scène et une caméra immobiles.
+    Still,
+}
 
 /// Réglages de qualité.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,11 +32,17 @@ pub struct Settings {
     pub max_visible: u32,
     /// Écarte les nœuds cachés derrière d'autres points.
     pub occlusion: bool,
+    pub smoothing: Smoothing,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { spacing: 1.0, max_visible: 6_000_000, occlusion: true }
+        Self {
+            spacing: 1.0,
+            max_visible: 6_000_000,
+            occlusion: true,
+            smoothing: Smoothing::Temporal,
+        }
     }
 }
 
@@ -58,8 +74,7 @@ pub struct Renderer {
     pyramids: PyramidBuilder,
     targets: Option<Targets>,
     main: ViewBuffers,
-    shade_layout: wgpu::BindGroupLayout,
-    shade: wgpu::RenderPipeline,
+    post: Post,
     profiler: Profiler,
     past: Option<Moment>,
     frame: u32,
@@ -68,32 +83,13 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, settings: Settings) -> Self {
-        let device = &gpu.device;
-        let slots = [Slot::Uniform, Slot::Texel, Slot::Texel, Slot::Texel, Slot::Depth];
-        let shade_layout = bind::layout(device, "éclairage", DRAW, &slots);
-        let module = bind::shader(
-            device,
-            "éclairage",
-            &[include_str!("shaders/scene.wgsl"), include_str!("shaders/shade.wgsl")],
-        );
-        let shade = Paint {
-            module: &module,
-            vertex: "fullscreen",
-            fragment: Some("shade"),
-            targets: &[bind::opaque(format)],
-            depth: None,
-            topology: PrimitiveTopology::TriangleList,
-        }
-        .build(device, &[&shade_layout]);
-
         Self {
             library: Library::new(gpu),
             raster: Raster::new(gpu, settings.max_visible),
             pyramids: PyramidBuilder::new(gpu),
             targets: None,
             main: ViewBuffers::new(gpu),
-            shade_layout,
-            shade,
+            post: Post::new(gpu, format),
             profiler: Profiler::new(gpu),
             past: None,
             frame: 0,
@@ -145,18 +141,22 @@ impl Renderer {
             self.targets = Some(Targets::new(&gpu, size, &self.pyramids));
             self.past = None;
         }
-        let Some(targets) = &self.targets else {
+        let Some(targets) = &mut self.targets else {
             return;
         };
 
+        let smooth = self.settings.smoothing != Smoothing::Off;
         let now = Moment {
             camera: scene.camera,
             size: Vec2::new(size.0 as f32, size.1 as f32),
-            jitter: Vec2::ZERO,
+            jitter: if smooth { jitter(self.frame) } else { Vec2::ZERO },
             time: scene.time,
         };
+        if self.past.is_none() {
+            targets.history.depth = 0;
+        }
         let past = self.past.unwrap_or(now);
-        let view = ViewUniform::new(&now, &past, self.settings.spacing, self.frame, false);
+        let view = ViewUniform::new(&now, &past, self.settings.spacing, self.frame, smooth);
         let lens = Lens::new(&view, now.camera.position, past.camera.position);
         let selection = Selection::new(&self.library, &scene.instances, &lens);
         let loose: Vec<GpuLoose> = scene.dots.iter().map(|dot| pack_loose(dot, &now)).collect();
@@ -165,90 +165,31 @@ impl Renderer {
         self.main.upload(&gpu, &self.raster, &view, &selection, &loose, pyramid);
         self.raster.bind_world(&gpu, &self.library);
 
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.raster.sort(
-            &gpu,
-            &mut encoder,
-            self.profiler.compute("tri"),
-            &self.library,
-            &self.main,
-            &targets.pyramid.whole,
-        );
+        let mut recorder = Recorder::new(&gpu, &mut self.profiler);
+        let pyramid = &targets.pyramid.whole;
+        self.raster.sort(&mut recorder, "tri", &self.library, &self.main, pyramid);
         {
-            let clear = |view| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })
-            };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("points"),
-                color_attachments: &[
-                    clear(&targets.albedo),
-                    clear(&targets.normal),
-                    clear(&targets.surface),
-                    clear(&targets.velocity),
-                ],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &targets.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
+            let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+            let buffers = [&targets.albedo, &targets.normal, &targets.surface, &targets.velocity];
+            let depth = wgpu::RenderPassDepthStencilAttachment {
+                view: &targets.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
                 }),
-                timestamp_writes: self.profiler.render("points"),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+                stencil_ops: None,
+            };
+            let colors = buffers.map(|view| attach(view, clear));
+            let mut pass = recorder.render("points", &colors, Some(depth));
             self.raster.draw(&mut pass, &self.main);
         }
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pyramide"),
-                timestamp_writes: self.profiler.compute("pyramide"),
-            });
-            self.pyramids.build(&mut pass, &targets.pyramid);
-        }
-        {
-            let group = bind::group(
-                &gpu.device,
-                &self.shade_layout,
-                &[
-                    self.main.uniform.as_entire_binding(),
-                    bind::view(&targets.albedo),
-                    bind::view(&targets.normal),
-                    bind::view(&targets.surface),
-                    bind::view(&targets.depth),
-                ],
-            );
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("éclairage"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: output,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                timestamp_writes: self.profiler.render("éclairage"),
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.shade);
-            pass.set_bind_group(0, &group, &[]);
-            pass.draw(0..3, 0..1);
-        }
+        self.post.fill_holes(&mut recorder, &self.main, targets);
+        self.pyramids.build(&mut recorder.compute("pyramide"), &targets.pyramid);
+        self.post.shade(&mut recorder, &self.main, targets, &scene.grade);
+        let smoothing = self.settings.smoothing;
+        self.post.finish(&mut recorder, &self.main, targets, smoothing, output);
+        recorder.submit();
 
-        let slot = self.profiler.resolve(&mut encoder);
-        gpu.queue.submit([encoder.finish()]);
-        self.profiler.collect(slot);
         self.stats = Stats {
             loaded: self.library.dot_count(),
             selected: selection.dots + loose.len() as u64,
@@ -273,4 +214,19 @@ fn pack_loose(dot: &FreeDot, now: &Moment) -> GpuLoose {
         seed: 0,
         unused: 0,
     }
+}
+
+/// Décalage de l'image, en pixels, tiré de la suite de Halton : seize positions bien réparties
+/// dans le pixel.
+fn jitter(frame: u32) -> Vec2 {
+    let halton = |base: u32| {
+        let (mut index, mut scale, mut value) = (frame % 16 + 1, 1.0, 0.0);
+        while index > 0 {
+            scale /= base as f32;
+            value += scale * (index % base) as f32;
+            index /= base;
+        }
+        value - 0.5
+    };
+    Vec2::new(halton(2), halton(3))
 }
