@@ -84,6 +84,8 @@ Les polices 0 à 9 sont intégrées : rond, carré, losange, anneau, triangle, p
 
 Le parent d'un groupe le précède toujours, ce qui interdit les cycles.
 
+Les points sont enregistrés dans le repère du modèle. Un point `p` du groupe s'affiche en `pivot + translation + rotation × échelle × (p - pivot)`, puis subit la transformation du parent.
+
 ### MATL
 
 `u16` de nombre, 256 au plus, puis pour chaque matière :
@@ -107,6 +109,8 @@ Le fichier de police d'origine n'est jamais embarqué : seul le champ de distanc
 ### CLIP
 
 `u16` de nombre, puis pour chaque animation : `nom`, `f32` durée, `u8` bouclée, `u16` nombre de pistes. Pour chaque piste : `u16` groupe, `u8` canal (0 translation, 1 rotation, 2 échelle), `u8` interpolation (0 palier, 1 linéaire, 2 lissée), `u32` nombre de clés. Pour chaque clé : `f32` instant et `[f32; 4]` valeur. Les instants sont strictement croissants.
+
+Une valeur remplace le réglage correspondant du groupe. L'interpolation lissée suit `t² × (3 - 2t)` entre deux clés, les rotations sont interpolées sur la sphère.
 
 ### GRID
 

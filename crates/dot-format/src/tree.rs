@@ -33,11 +33,6 @@ impl Node {
     pub fn dots(&self) -> std::ops::Range<usize> {
         self.first as usize..self.first as usize + self.count as usize
     }
-
-    /// Espacement des derniers points du nœud.
-    pub fn end_spacing(&self) -> f32 {
-        self.spacing * (-self.lod_step * LOD_STEPS as f32).exp2()
-    }
 }
 
 /// Forêt rangée en largeur : les racines d'abord, puis chaque fratrie d'un seul tenant.
