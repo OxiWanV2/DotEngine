@@ -80,18 +80,18 @@ fn fetch(id: u32) -> Dot {
     let surface = surfaces[found.surface];
     found.position = move_point(instance.now, local_position(node, a, b));
 
+    let exact = select(exp2((f32(b >> 8u & 255u) - 160.0) / 12.0), surface.size, surface.size > 0.0);
     let ratio = pixels_per_unit(found.position);
     let spacing = view.spacing / (ratio * instance.scale);
     let own = node.spacing * exp2(-(f32(b >> 4u & 15u) + unit(hash(index))) * node.lod_step);
     found.kept = own >= spacing;
     if !found.kept && offset == 0u && (draw.flags & DRAW_ROOT) != 0u {
         // Un objet plus petit qu'un pixel n'en remplit qu'une partie.
-        let share = node.spacing / spacing;
+        let share = max(node.spacing, exact) / spacing;
         let chance = unit(hash(draw.instance * 7919u + view.frame * (view.flags >> 1u & 1u)));
         found.kept = chance < share * share;
     }
 
-    let exact = select(exp2((f32(b >> 8u & 255u) - 160.0) / 12.0), surface.size, surface.size > 0.0);
     // Les points gardés couvrent la place de ceux qui manquent, sans dépasser la densité
     // voulue par l'auteur du modèle.
     let fill = min(exact * 0.5 / node.finest, 1.0);

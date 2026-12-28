@@ -7,7 +7,7 @@ use crate::grid::PoissonSet;
 use crate::rng::Rng;
 
 /// Diamètre d'un point, en espacements, pour couvrir une surface sans trou.
-pub const COVER: f32 = 2.1;
+pub const COVER: f32 = 2.2;
 /// Candidats proposés par carré d'un espacement de côté, à chaque passe.
 const CANDIDATES: f32 = 6.0;
 /// La seconde passe comble les trous laissés par la première en serrant un peu les points.

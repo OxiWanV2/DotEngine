@@ -2,6 +2,7 @@ use wgpu::{TextureFormat, TextureUsages};
 
 use crate::bind::{self, COMPUTE, Slot};
 use crate::gpu::Gpu;
+use crate::post::{DISTANCE, HDR, History, SOURCE};
 use crate::raster::{ALBEDO, NORMAL, SURFACE, VELOCITY};
 
 pub(crate) fn texture(
@@ -33,7 +34,12 @@ pub(crate) struct Targets {
     pub normal: wgpu::TextureView,
     pub surface: wgpu::TextureView,
     pub velocity: wgpu::TextureView,
+    /// Profondeur une fois les trous comblés, et le voisin dont provient chaque pixel.
+    pub distance: wgpu::TextureView,
+    pub source: wgpu::TextureView,
+    pub light: wgpu::TextureView,
     pub pyramid: Pyramid,
+    pub history: History,
 }
 
 impl Targets {
@@ -42,15 +48,19 @@ impl Targets {
             texture(gpu, label, size, format, TextureUsages::RENDER_ATTACHMENT, 1)
                 .create_view(&Default::default())
         };
-        let depth = target("profondeur", TextureFormat::Depth32Float);
+        let distance = target("profondeur comblée", DISTANCE);
         Self {
             size,
             albedo: target("couleur", ALBEDO),
             normal: target("normale", NORMAL),
             surface: target("surface", SURFACE),
             velocity: target("vitesse", VELOCITY),
-            pyramid: builder.create(gpu, size, &depth),
-            depth,
+            source: target("provenance", SOURCE),
+            light: target("lumière", HDR),
+            depth: target("profondeur", TextureFormat::Depth32Float),
+            pyramid: builder.create(gpu, size, &distance),
+            distance,
+            history: History::new(gpu, size),
         }
     }
 }
@@ -76,7 +86,7 @@ impl PyramidBuilder {
         let device = &gpu.device;
         let canvas = Slot::Canvas(TextureFormat::R32Float);
         // Les deux étapes partagent un module : l'entrée inutilisée doit rester décrite.
-        let slots = [Slot::Depth, Slot::Texel, canvas];
+        let slots = [Slot::Texel, Slot::Texel, canvas];
         let first_layout = bind::layout(device, "pyramide", COMPUTE, &slots);
         let next_layout = bind::layout(device, "pyramide", COMPUTE, &slots);
         let module = bind::shader(device, "pyramide", &[include_str!("shaders/pyramid.wgsl")]);

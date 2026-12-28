@@ -8,6 +8,7 @@ struct Splat {
     @location(3) @interpolate(flat) normal: vec4f,
     @location(4) @interpolate(flat) id: u32,
     @location(5) @interpolate(flat) pixels: f32,
+    @location(6) @interpolate(flat) radius: f32,
 }
 
 struct Buffers {
@@ -15,6 +16,14 @@ struct Buffers {
     @location(1) normal: vec4f,
     @location(2) surface: vec4f,
     @location(3) velocity: vec2f,
+}
+
+struct Bulged {
+    @location(0) albedo: vec4f,
+    @location(1) normal: vec4f,
+    @location(2) surface: vec4f,
+    @location(3) velocity: vec2f,
+    @builtin(frag_depth) depth: f32,
 }
 
 const NORMAL_NONE = 0.0;
@@ -40,6 +49,7 @@ fn emit(id: u32, found: Dot, spot: vec2f, offset: vec3f, normal: vec4f) -> Splat
     out.normal = normal;
     out.id = id;
     out.pixels = found.pixels;
+    out.radius = found.radius;
     return out;
 }
 
@@ -134,7 +144,9 @@ fn encode_emission(value: f32) -> f32 {
 fn fill_buffers(id: u32, normal: vec4f, motion: vec2f) -> Buffers {
     let surface = surfaces[surface_of(id)];
     var out: Buffers;
-    out.albedo = vec4f(dot_color(id), 1.0);
+    // L'opacité retient si la surface est fermée, ce qui autorise à combler ses trous.
+    let closed = (surface.flags & (SOLID | SOFT)) == SOLID && surface.alpha >= 1.0;
+    out.albedo = vec4f(dot_color(id), select(0.5, 1.0, closed));
     out.normal = vec4f(normal.xyz * 0.5 + 0.5, normal.w);
     out.surface = vec4f(surface.light.xy, encode_emission(surface.light.z), surface.light.w);
     out.velocity = motion;
@@ -149,14 +161,34 @@ fn surface_of(id: u32) -> u32 {
     return base + (points[point_index(id) * 3u + 2u] >> 24u);
 }
 
+// Éloigne le bord d'une vignette : entre deux points voisins, celui dont le centre est le plus
+// proche l'emporte, et une surface devient une mosaïque au lieu d'un empilement.
+fn bulge(depth: f32, away: f32, radius: f32) -> f32 {
+    let push = 0.6 * radius * away;
+    if (view.flags & VIEW_FLAT) != 0u {
+        return depth - push * 0.5 / view.reach;
+    }
+    return view.near / (view.near / depth + push);
+}
+
 @fragment
-fn paint(in: Splat) -> Buffers {
+fn paint(in: Splat) -> Bulged {
     let surface = surfaces[surface_of(in.id)];
     let opacity = coverage(in.spot, surface.flags, in.pixels) * surface.alpha;
     if !is_opaque(in.clip.xy, in.id, opacity) {
         discard;
     }
-    return fill_buffers(in.id, in.normal, velocity(in.now, in.past));
+    let buffers = fill_buffers(in.id, in.normal, velocity(in.now, in.past));
+    var depth = in.clip.z;
+    if (surface.flags & SOLID) != 0u {
+        var away = dot(in.spot, in.spot);
+        if (surface.flags & ROUND) != 0u && (view.flags & VIEW_STOCHASTIC) != 0u {
+            // Les bords tramés se fondent une fois plusieurs images accumulées.
+            away += 0.9 * threshold(in.clip.xy, in.id);
+        }
+        depth = bulge(depth, away, in.radius);
+    }
+    return Bulged(buffers.albedo, buffers.normal, buffers.surface, buffers.velocity, depth);
 }
 
 @fragment

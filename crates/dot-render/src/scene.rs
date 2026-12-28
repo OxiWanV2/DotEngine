@@ -52,12 +52,29 @@ pub struct FreeDot {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Look(pub(crate) u32);
 
+/// Étalonnage de l'image finale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grade {
+    pub exposure: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    /// Comprime les hautes lumières au lieu de les couper.
+    pub tone: bool,
+}
+
+impl Default for Grade {
+    fn default() -> Self {
+        Self { exposure: 1.0, contrast: 1.0, saturation: 1.0, tone: true }
+    }
+}
+
 /// Tout ce qu'il faut pour afficher une image.
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     pub camera: Camera,
     pub instances: Vec<Instance>,
     pub dots: Vec<FreeDot>,
+    pub grade: Grade,
     /// Temps en secondes, qui fait vivre le vent et l'eau.
     pub time: f64,
 }

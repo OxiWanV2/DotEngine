@@ -11,7 +11,9 @@ pub(crate) enum Slot {
     Write,
     /// Texture lue sans filtrage.
     Texel,
+    Filtered,
     FilteredArray,
+    Integer,
     Depth,
     Canvas(TextureFormat),
     Sampler,
@@ -32,6 +34,8 @@ impl Slot {
             Slot::Read => buffer(BufferBindingType::Storage { read_only: true }),
             Slot::Write => buffer(BufferBindingType::Storage { read_only: false }),
             Slot::Texel => texture(float(false), TextureViewDimension::D2),
+            Slot::Filtered => texture(float(true), TextureViewDimension::D2),
+            Slot::Integer => texture(TextureSampleType::Uint, TextureViewDimension::D2),
             Slot::FilteredArray => texture(float(true), TextureViewDimension::D2Array),
             Slot::Depth => texture(TextureSampleType::Depth, TextureViewDimension::D2),
             Slot::Canvas(format) => BindingType::StorageTexture {

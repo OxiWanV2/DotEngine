@@ -3,7 +3,9 @@
 use dot_core::voxel::voxel_model;
 use dot_core::{Primitive, Transform};
 use dot_format::{Dot, Material, Model, Shape};
-use dot_render::{Camera, Canvas, FreeDot, Gpu, Image, Instance, Renderer, Scene, Settings};
+use dot_render::{
+    Camera, Canvas, FreeDot, Gpu, Grade, Image, Instance, Renderer, Scene, Settings, Smoothing,
+};
 use glam::{DVec3, IVec3, Vec2, Vec3};
 
 const WIDTH: u32 = 320;
@@ -15,7 +17,8 @@ fn open() -> Option<Gpu> {
 }
 
 fn renderer(gpu: &Gpu) -> Renderer {
-    let settings = Settings { max_visible: 1 << 20, ..Settings::default() };
+    let settings =
+        Settings { max_visible: 1 << 20, smoothing: Smoothing::Off, ..Settings::default() };
     Renderer::new(gpu, Canvas::FORMAT, settings)
 }
 
@@ -172,4 +175,111 @@ fn les_points_libres_et_les_modeles_retires_se_comportent_bien() {
     assert_eq!(share(&shoot(&mut renderer, &scene, 2), is_green), 0.0, "identifiant périmé");
     scene.instances[0].model = reused;
     assert!(share(&shoot(&mut renderer, &scene, 2), is_green) > 0.01);
+}
+
+#[test]
+fn la_transparence_converge_vers_le_melange_attendu() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    renderer.settings.smoothing = Smoothing::Still;
+    let square = |z, color, size| {
+        let mut model = unlit(vec![Dot::new([0.0, 0.0, z], size, color).with_shape(Shape::Square)]);
+        model.materials[0].solid = false;
+        model
+    };
+    let back = renderer.add_model(&square(-1.0, [255, 0, 0, 255], 30.0)).unwrap();
+    let front = renderer.add_model(&square(1.0, [0, 0, 255, 102], 30.0)).unwrap();
+    let scene = Scene {
+        camera: Camera::flat(Vec2::ZERO, 10.0),
+        instances: [back, front].map(|m| Instance::new(m, Transform::IDENTITY)).to_vec(),
+        grade: Grade { tone: false, ..Default::default() },
+        ..Default::default()
+    };
+    let image = shoot(&mut renderer, &scene, 128);
+    let mean = |channel: usize| {
+        let sum: f32 =
+            image.pixels.as_chunks::<4>().0.iter().map(|p| f32::from(p[channel]) / 255.0).sum();
+        (sum / (WIDTH * HEIGHT) as f32).powf(2.2)
+    };
+    let (red, blue) = (mean(0), mean(2));
+    assert!((red - 0.6).abs() < 0.12 && (blue - 0.4).abs() < 0.12, "rouge {red}, bleu {blue}");
+    let first = image.pixel(10, 10);
+    let spread = share(&image, |p| p[0].abs_diff(first[0]) < 24 && p[2].abs_diff(first[2]) < 24);
+    assert!(spread > 0.98, "{spread}");
+}
+
+#[test]
+fn un_objet_deplace_ne_laisse_pas_de_trainee() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    renderer.settings.smoothing = Smoothing::Temporal;
+    let ball = unlit(Primitive::Sphere { radius: 0.6 }.sample(0.02, GREEN, 1));
+    let model = renderer.add_model(&ball).unwrap();
+    let canvas = Canvas::new(&gpu, WIDTH, HEIGHT);
+    let mut scene = Scene {
+        camera: Camera::looking_at(DVec3::Z * 6.0, DVec3::ZERO),
+        instances: vec![Instance::new(model, Transform::at(DVec3::X * -2.0))],
+        ..Default::default()
+    };
+    for step in 0..24 {
+        let ball = &mut scene.instances[0];
+        ball.past = ball.transform;
+        ball.transform = Transform::at(DVec3::X * (-2.0 + f64::from(step) * 0.15));
+        renderer.render(&scene, &canvas.view, canvas.size());
+    }
+    let image = canvas.read(&gpu).unwrap();
+    let still = shoot(&mut renderer, &scene, 1);
+    let (moving, expected) = (share(&image, is_green), share(&still, is_green));
+    assert!((moving / expected - 1.0).abs() < 0.06, "{moving} au lieu de {expected}");
+}
+
+#[test]
+fn les_petits_trous_d_une_surface_fermee_sont_combles() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    // Une grille régulière dont un point sur neuf manque.
+    let spacing = 0.05f32;
+    let wall = |solid| {
+        let dots = (0..160 * 160)
+            .filter(|index| index % 3 != 1 || index / 160 % 3 != 1)
+            .map(|index| {
+                let at = |i: i32| (i as f32 - 80.0) * spacing;
+                Dot::new([at(index % 160), at(index / 160), 0.0], spacing * 1.42, GREEN)
+                    .with_normal([0.0, 0.0, 1.0])
+            })
+            .collect();
+        let mut model = unlit(dots);
+        model.materials[0].solid = solid;
+        model
+    };
+    let camera = Camera::looking_at(DVec3::Z * 3.6, DVec3::ZERO);
+    let mut holes = |solid| {
+        let model = renderer.add_model(&wall(solid)).unwrap();
+        let instances = vec![Instance::new(model, Transform::IDENTITY)];
+        let scene = Scene { camera, instances, ..Default::default() };
+        renderer.cut();
+        1.0 - share(&shoot(&mut renderer, &scene, 2), is_green)
+    };
+    let (open, closed) = (holes(false), holes(true));
+    assert!(open > 0.02, "la surface ouverte garde ses trous : {open}");
+    assert!(closed < 0.001, "la surface fermée est pleine : {closed}");
+}
+
+#[test]
+fn les_couleurs_non_eclairees_restent_exactes() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    for color in [[255, 0, 0], [12, 200, 90], [128, 128, 128], [255, 255, 255], [3, 7, 40]] {
+        let [r, g, b] = color;
+        let square = Dot::new([0.0; 3], 30.0, [r, g, b, 255]).with_shape(Shape::Square);
+        let model = renderer.add_model(&unlit(vec![square])).unwrap();
+        let scene = Scene {
+            camera: Camera::flat(Vec2::ZERO, 10.0),
+            instances: vec![Instance::new(model, Transform::IDENTITY)],
+            ..Default::default()
+        };
+        let shown = shoot(&mut renderer, &scene, 2).pixel(150, 90);
+        let gap = (0..3).map(|i| shown[i].abs_diff(color[i])).max().unwrap();
+        assert!(gap <= 7, "{color:?} devient {shown:?}");
+    }
 }
