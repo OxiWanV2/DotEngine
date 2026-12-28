@@ -60,6 +60,8 @@ struct Live<G> {
     engine: Engine,
     game: G,
     screen: Screen,
+    #[cfg(feature = "gamepad")]
+    pads: crate::pads::Pads,
     last: Instant,
     applied: Window,
 }
@@ -71,7 +73,15 @@ impl<G: Game> Live<G> {
         engine.window.size = screen.size();
         let applied = engine.window.clone();
         let game = G::start(&mut engine)?;
-        Ok(Self { engine, game, screen, last: Instant::now(), applied })
+        Ok(Self {
+            engine,
+            game,
+            screen,
+            #[cfg(feature = "gamepad")]
+            pads: crate::pads::Pads::open(),
+            last: Instant::now(),
+            applied,
+        })
     }
 
     fn frame(&mut self) -> Result<()> {
@@ -83,6 +93,8 @@ impl<G: Game> Live<G> {
         let elapsed = self.last.elapsed();
         self.last += elapsed;
         self.engine.window.size = self.screen.size();
+        #[cfg(feature = "gamepad")]
+        self.pads.poll(&mut self.engine.input);
         self.engine.advance(&mut self.game, elapsed.as_secs_f64());
         let view = frame.texture.create_view(&Default::default());
         self.engine.draw(&view, self.screen.size());

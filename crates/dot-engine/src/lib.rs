@@ -10,6 +10,8 @@ mod headless;
 mod hud;
 mod input;
 mod models;
+#[cfg(feature = "gamepad")]
+mod pads;
 mod particles;
 mod world;
 
@@ -21,7 +23,7 @@ pub use error::{EngineError, Failure, Result};
 pub use font::{text_dots, text_model, text_size};
 pub use headless::Headless;
 pub use hud::{Anchor, Hud, Style};
-pub use input::{Action, Button, Control, Input, Key};
+pub use input::{Action, Button, Control, Input, Key, Pad, Side};
 pub use models::ModelInfo;
 pub use particles::{Effect, EffectId, Particles};
 pub use world::{Object, ObjectId, World};
@@ -37,6 +39,6 @@ pub mod prelude {
 
     pub use crate::{
         Anchor, Button, Config, Effect, EffectId, Engine, Failure, Game, Headless, Key, Object,
-        ObjectId, Style, run,
+        ObjectId, Pad, Side, Style, run,
     };
 }

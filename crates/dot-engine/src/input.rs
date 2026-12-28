@@ -5,10 +5,41 @@ pub use winit::event::MouseButton as Button;
 /// Touche désignée par sa place sur un clavier américain : `KeyW` est aussi le Z d'un AZERTY.
 pub use winit::keyboard::KeyCode as Key;
 
+/// Inclinaison en dessous de laquelle un stick est au repos.
+const DEAD_ZONE: f32 = 0.18;
+
+/// Commande d'une manette. Les quatre boutons de droite sont nommés par leur place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pad {
+    South,
+    East,
+    West,
+    North,
+    LeftBumper,
+    RightBumper,
+    LeftTrigger,
+    RightTrigger,
+    LeftStick,
+    RightStick,
+    Select,
+    Start,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Control {
     Key(Key),
     Button(Button),
+    Pad(Pad),
 }
 
 impl From<Key> for Control {
@@ -20,6 +51,12 @@ impl From<Key> for Control {
 impl From<Button> for Control {
     fn from(button: Button) -> Self {
         Self::Button(button)
+    }
+}
+
+impl From<Pad> for Control {
+    fn from(pad: Pad) -> Self {
+        Self::Pad(pad)
     }
 }
 
@@ -50,7 +87,7 @@ impl Recent {
     }
 }
 
-/// Clavier et souris.
+/// Clavier, souris et manette.
 ///
 /// Un appui bref est vu exactement une fois par `Game::step` et une fois par `Game::frame`, quels
 /// que soient leurs rythmes respectifs.
@@ -61,6 +98,8 @@ pub struct Input {
     since_frame: Recent,
     in_step: bool,
     mouse: Vec2,
+    sticks: [Vec2; 2],
+    triggers: [f32; 2],
     actions: HashMap<String, Vec<Control>>,
 }
 
@@ -82,18 +121,30 @@ impl Input {
         f32::from(self.held(positive)) - f32::from(self.held(negative))
     }
 
-    /// Direction demandée au clavier (ZQSD ou flèches) : droite en X, avant en Y, longueur 1 au
-    /// plus.
+    /// Direction demandée au clavier (ZQSD ou flèches) ou au stick gauche : droite en X, avant en Y,
+    /// longueur 1 au plus.
     pub fn direction(&self) -> Vec2 {
         let along = |negative: [Key; 2], positive: [Key; 2]| {
             let any = |keys: [Key; 2]| f32::from(keys.into_iter().any(|key| self.held(key)));
             any(positive) - any(negative)
         };
-        let direction = Vec2::new(
+        let keys = Vec2::new(
             along([Key::KeyA, Key::ArrowLeft], [Key::KeyD, Key::ArrowRight]),
             along([Key::KeyS, Key::ArrowDown], [Key::KeyW, Key::ArrowUp]),
         );
-        direction.clamp_length_max(1.0)
+        (keys + self.stick(Side::Left)).clamp_length_max(1.0)
+    }
+
+    /// Inclinaison d'un stick : droite en X, haut en Y, longueur 1 au plus.
+    pub fn stick(&self, side: Side) -> Vec2 {
+        let tilt = self.sticks[side as usize];
+        let reach = ((tilt.length() - DEAD_ZONE) / (1.0 - DEAD_ZONE)).clamp(0.0, 1.0);
+        tilt.normalize_or_zero() * reach
+    }
+
+    /// Enfoncement d'une gâchette, de 0 à 1.
+    pub fn trigger(&self, side: Side) -> f32 {
+        self.triggers[side as usize]
     }
 
     /// Associe des commandes à une action, en remplaçant les précédentes.
@@ -158,6 +209,22 @@ impl Input {
         }
     }
 
+    pub fn tilt(&mut self, side: Side, tilt: Vec2) {
+        self.sticks[side as usize] = tilt;
+    }
+
+    pub fn pull(&mut self, side: Side, depth: f32) {
+        self.triggers[side as usize] = depth.clamp(0.0, 1.0);
+    }
+
+    pub fn release_pad(&mut self) {
+        let is_pad = |control: &&Control| matches!(control, Control::Pad(_));
+        let held: Vec<Control> = self.held.iter().filter(is_pad).copied().collect();
+        held.into_iter().for_each(|control| self.release(control));
+        self.sticks = Default::default();
+        self.triggers = Default::default();
+    }
+
     pub fn point(&mut self, position: Vec2) {
         self.mouse = position;
     }
@@ -200,7 +267,7 @@ impl Input {
 mod tests {
     use glam::Vec2;
 
-    use super::{Input, Key};
+    use super::{Input, Key, Side};
 
     #[test]
     fn un_appui_bref_est_vu_une_fois_par_chaque_rythme() {
@@ -236,6 +303,19 @@ mod tests {
         input.release_all();
         assert_eq!(input.direction(), Vec2::ZERO);
         assert!(input.released(Key::KeyW));
+    }
+
+    #[test]
+    fn un_stick_a_une_zone_morte_puis_monte_jusqu_a_un() {
+        let mut input = Input::default();
+        input.tilt(Side::Left, Vec2::new(0.1, -0.1));
+        assert_eq!(input.direction(), Vec2::ZERO);
+        input.tilt(Side::Left, Vec2::new(0.0, 0.2));
+        assert!((0.01..0.05).contains(&input.direction().y));
+        input.tilt(Side::Left, Vec2::new(0.8, 0.8));
+        assert!((input.stick(Side::Left).length() - 1.0).abs() < 1.0e-6);
+        input.press(Key::KeyD);
+        assert!(input.direction().length() <= 1.0 + 1.0e-6);
     }
 
     #[test]
