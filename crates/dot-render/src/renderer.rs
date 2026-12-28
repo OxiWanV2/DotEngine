@@ -5,6 +5,7 @@ use glam::{DVec3, Vec2};
 use crate::environment::Ambiance;
 use crate::gpu::{Gpu, Result};
 use crate::library::Library;
+use crate::overlay::Overlay;
 use crate::post::Post;
 use crate::profile::{Profiler, Recorder, attach};
 use crate::raster::{GpuLoose, Raster, ViewBuffers};
@@ -110,6 +111,7 @@ pub struct Renderer {
     post: Post,
     ambiance: Ambiance,
     shadows: Shadows,
+    overlay: Overlay,
     profiler: Profiler,
     past: Option<Moment>,
     frame: u32,
@@ -127,6 +129,7 @@ impl Renderer {
             post: Post::new(gpu, format),
             ambiance: Ambiance::new(gpu),
             shadows: Shadows::new(gpu, settings.shadow_size),
+            overlay: Overlay::new(gpu, format),
             profiler: Profiler::new(gpu),
             past: None,
             frame: 0,
@@ -288,6 +291,7 @@ impl Renderer {
             scene.grade.bloom > 0.0,
             output,
         );
+        self.overlay.draw(&mut recorder, &self.library.shapes, &scene.marks, output, now.size);
         recorder.submit(self.raster.counters());
 
         self.stats.loaded = self.library.dot_count();

@@ -5,9 +5,10 @@ use glam::{Affine3A, DVec3, Vec3};
 
 use crate::camera::Camera;
 use crate::environment::{Environment, Lamp};
+use crate::overlay::Mark;
 
 /// Modèle envoyé au GPU.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ModelId {
     pub(crate) index: u32,
     pub(crate) generation: u32,
@@ -86,6 +87,8 @@ pub struct Scene {
     pub camera: Camera,
     pub instances: Vec<Instance>,
     pub dots: Vec<FreeDot>,
+    /// Interface, dessinée par-dessus l'image dans l'ordre de la liste.
+    pub marks: Vec<Mark>,
     pub lamps: Vec<Lamp>,
     pub environment: Environment,
     pub grade: Grade,

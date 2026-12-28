@@ -1,0 +1,30 @@
+[package]
+name = "dot-engine"
+description = "Runtime de DotEngine : boucle de jeu, monde, entrées, animation, interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+dot-core.workspace = true
+dot-format.workspace = true
+dot-render.workspace = true
+gilrs = { workspace = true, optional = true }
+glam.workspace = true
+log.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+winit.workspace = true
+
+[features]
+default = ["gamepad"]
+# Manettes. Demande libudev pour compiler sous Linux.
+gamepad = ["dep:gilrs"]
+
+[lints]
+workspace = true

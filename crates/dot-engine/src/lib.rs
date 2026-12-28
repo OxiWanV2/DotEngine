@@ -1,0 +1,44 @@
+//! Runtime de DotEngine : boucle de jeu, monde, entrées, animation et interface.
+
+mod animator;
+mod app;
+mod clock;
+mod engine;
+mod error;
+mod font;
+mod headless;
+mod hud;
+mod input;
+mod models;
+#[cfg(feature = "gamepad")]
+mod pads;
+mod particles;
+mod world;
+
+pub use animator::Animator;
+pub use app::run;
+pub use clock::Clock;
+pub use engine::{Config, Engine, Game, Window};
+pub use error::{EngineError, Failure, Result};
+pub use font::{text_dots, text_model, text_size};
+pub use headless::Headless;
+pub use hud::{Anchor, Hud, Style};
+pub use input::{Action, Button, Control, Input, Key, Pad, Side};
+pub use models::ModelInfo;
+pub use particles::{Effect, EffectId, Particles};
+pub use world::{Object, ObjectId, World};
+
+pub use {dot_core as core, dot_format as format, dot_render as render};
+
+/// Ce dont presque tous les jeux ont besoin.
+pub mod prelude {
+    pub use dot_core::{Joint, Primitive, Transform};
+    pub use dot_format::{Dot, Material, Model, Shape};
+    pub use dot_render::{Camera, Environment, Fog, Grade, Lamp, ModelId, Projection, Sky, Sun};
+    pub use glam::{DVec3, IVec3, Quat, Vec2, Vec3};
+
+    pub use crate::{
+        Anchor, Button, Config, Effect, EffectId, Engine, Failure, Game, Headless, Key, Object,
+        ObjectId, Pad, Side, Style, run,
+    };
+}

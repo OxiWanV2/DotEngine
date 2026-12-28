@@ -5,7 +5,7 @@ mod commun;
 use dot_core::voxel::voxel_model;
 use dot_core::{Primitive, Transform};
 use dot_format::{Dot, Material, Shape};
-use dot_render::{Camera, Canvas, FreeDot, Grade, Instance, Scene, Smoothing};
+use dot_render::{Camera, Canvas, FreeDot, Grade, Instance, Mark, Scene, Smoothing};
 use glam::{DVec3, IVec3, Vec2, Vec3};
 
 use commun::{GREEN, HEIGHT, WIDTH, is_green, open, renderer, share, shoot, unlit};
@@ -243,4 +243,36 @@ fn les_couleurs_non_eclairees_restent_exactes() {
         let gap = (0..3).map(|i| shown[i].abs_diff(color[i])).max().unwrap();
         assert!(gap <= 7, "{color:?} devient {shown:?}");
     }
+}
+
+#[test]
+fn l_interface_recouvre_l_image_a_ses_pixels_exacts() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    let mark = |x: f32, y: f32, size: Vec2, color, shape| Mark {
+        position: Vec2::new(x, y),
+        size,
+        color,
+        shape,
+    };
+    let scene = Scene {
+        environment: dot_render::Environment::plain(Vec3::ZERO),
+        marks: vec![
+            mark(50.0, 40.0, Vec2::new(40.0, 20.0), [255, 0, 0, 255], Shape::Square),
+            mark(60.0, 40.0, Vec2::splat(10.0), [0, 0, 255, 255], Shape::Square),
+            mark(150.0, 40.0, Vec2::splat(30.0), GREEN, Shape::Ring),
+            mark(250.0, 60.0, Vec2::splat(41.0), GREEN, Shape::Triangle),
+        ],
+        ..Default::default()
+    };
+    let image = shoot(&mut renderer, &scene, 1);
+    let red = share(&image, |pixel| pixel[0] == 255 && pixel[2] == 0);
+    assert_eq!((red * (WIDTH * HEIGHT) as f32).round(), 40.0 * 20.0 - 10.0 * 10.0);
+    assert_eq!(image.pixel(30, 30), [255, 0, 0, 255]);
+    assert_eq!(image.pixel(69, 49), [255, 0, 0, 255]);
+    assert!(image.pixel(29, 40)[0] < 5 && image.pixel(70, 40)[0] < 5);
+    assert_eq!(image.pixel(60, 40), [0, 0, 255, 255]);
+    assert!(is_green(image.pixel(138, 40)) && image.pixel(150, 40)[1] < 5);
+    assert!(is_green(image.pixel(250, 45)) && is_green(image.pixel(236, 72)));
+    assert!(image.pixel(236, 45)[1] < 5);
 }
