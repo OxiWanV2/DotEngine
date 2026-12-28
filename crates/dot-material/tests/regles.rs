@@ -12,7 +12,15 @@ const DEFAULTS: Defaults =
     Defaults { roughness: 0.8, metallic: 0.0, emission: 0.0, translucency: 0.0 };
 
 fn site(position: Vec3) -> Site {
-    Site { position, normal: Vec3::Y, base: Vec3::splat(0.5), random: 0.25, curvature: 0.0 }
+    Site {
+        position,
+        normal: Vec3::Y,
+        base: Vec3::splat(0.5),
+        random: 0.25,
+        curvature: 0.0,
+        piece: 0.75,
+        spot: Vec3::new(0.5, -0.5, 0.0),
+    }
 }
 
 fn compile(source: &str) -> Program {
@@ -48,6 +56,8 @@ fn les_expressions_se_calculent_comme_prevu() {
         ("altitude", 4.0),
         ("slope", 0.0),
         ("random", 0.25),
+        ("piece", 0.75),
+        ("spot.x - spot.y", 1.0),
         ("length(vec(3, 4, 0))", 5.0),
         ("dot(p, vec(1, 0, 1))", 8.0),
         ("distance(p, vec(2, 4, 5))", 1.0),
@@ -162,7 +172,7 @@ fn random_expression(rng: &mut Rng, depth: u32) -> String {
             2 => "n.z".into(),
             3 => "random".into(),
             4 => "curvature".into(),
-            5 => "slope".into(),
+            5 => "slope + piece * spot.x".into(),
             6 => "#48a.g".into(),
             _ => format!("{:.3}", rng.range(-4.0, 4.0)),
         };
@@ -222,6 +232,8 @@ fn aucune_regle_au_hasard_ne_sort_de_ses_bornes() {
                 base: Vec3::splat(rng.unit()),
                 random: rng.unit(),
                 curvature: rng.range(-1.0, 1.0),
+                piece: rng.unit(),
+                spot: rng.direction(),
             };
             let painted = program.paint(&site);
             let (height, alone) = (painted.height, program.height(&site));
@@ -298,6 +310,7 @@ fn toute_la_bibliotheque_est_valide_et_variee() {
             let mut place = site(rng.direction() * 5.0);
             place.normal = rng.direction();
             place.random = rng.unit();
+            place.piece = place.random;
             let color = program.paint(&place).color;
             (low, high) = (low.min(color), high.max(color));
         }
@@ -409,4 +422,18 @@ fn une_erreur_nomme_la_matiere() {
     assert!(message.contains("caillou") && message.contains("oups"), "{message}");
     model.materials[0].rule = None;
     assert!(bake(&model).unwrap().is_none());
+}
+
+#[test]
+fn les_exemples_de_la_documentation_sont_valides() {
+    let guide = include_str!("../../../docs/MATIERES.md");
+    let examples: Vec<&str> =
+        guide.split("```dotr\n").skip(1).filter_map(|rest| rest.split("```").next()).collect();
+    assert!(examples.len() >= 4);
+    for example in examples {
+        compile(example);
+    }
+    for name in library::names() {
+        assert!(guide.contains(&format!("`{name}`")), "« {name} » n'est pas documentée");
+    }
 }

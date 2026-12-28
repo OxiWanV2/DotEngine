@@ -10,26 +10,26 @@ use dot_format::{
 };
 
 #[test]
-fn full_model_survives_a_roundtrip() {
+fn un_modele_complet_se_relit_a_l_identique() {
     let model = full_model();
     let bytes = model.to_bytes().unwrap();
     assert_eq!(Model::from_bytes(&bytes, &Limits::default()).unwrap(), model);
 }
 
 #[test]
-fn empty_model_survives_a_roundtrip() {
+fn un_modele_vide_se_relit_a_l_identique() {
     let model = Model::new();
     let bytes = model.to_bytes().unwrap();
     assert_eq!(Model::from_bytes(&bytes, &Limits::default()).unwrap(), model);
 }
 
 #[test]
-fn encoding_is_deterministic() {
+fn l_ecriture_est_toujours_la_meme() {
     assert_eq!(full_model().to_bytes().unwrap(), full_model().to_bytes().unwrap());
 }
 
 #[test]
-fn large_models_span_several_blocks() {
+fn un_grand_modele_occupe_plusieurs_blocs() {
     let dots = (0..50_000)
         .map(|i| Dot::new([i as f32, (i % 7) as f32, 0.5], 1.0, [i as u8, 0, 0, 255]))
         .collect();
@@ -40,7 +40,7 @@ fn large_models_span_several_blocks() {
 }
 
 #[test]
-fn nodes_can_be_read_one_by_one() {
+fn les_noeuds_se_lisent_un_par_un() {
     let model = full_model();
     let bytes = model.to_bytes().unwrap();
     let mut file = ModelFile::new(Cursor::new(&bytes), &Limits::default()).unwrap();
@@ -53,7 +53,7 @@ fn nodes_can_be_read_one_by_one() {
 }
 
 #[test]
-fn saving_replaces_the_file_and_leaves_nothing_behind() {
+fn enregistrer_remplace_le_fichier_sans_rien_laisser() {
     let directory = std::env::temp_dir().join(format!("dotm-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("modele.dotm");
@@ -73,7 +73,7 @@ fn saving_replaces_the_file_and_leaves_nothing_behind() {
 }
 
 #[test]
-fn normals_keep_their_direction() {
+fn les_normales_gardent_leur_direction() {
     for i in 0..2000 {
         let height = 1.0 - 2.0 * (i as f32 + 0.5) / 2000.0;
         let angle = i as f32 * 2.399_963;

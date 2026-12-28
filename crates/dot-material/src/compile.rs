@@ -38,7 +38,8 @@ impl From<&dot_format::Material> for Defaults {
 
 const PROPERTIES: [&str; 8] =
     ["color", "height", "size", "density", "roughness", "metallic", "emission", "translucency"];
-const SOURCES: [&str; 8] = ["p", "n", "base", "random", "curvature", "slope", "altitude", "pi"];
+const SOURCES: [&str; 10] =
+    ["p", "n", "base", "random", "curvature", "piece", "spot", "slope", "altitude", "pi"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Value {
@@ -359,6 +360,8 @@ impl<'a> Compiler<'a> {
             "base" => input(2),
             "random" => self.pick(input(3), 0),
             "curvature" => self.pick(input(3), 1),
+            "piece" => self.pick(input(3), 2),
+            "spot" => input(4),
             "altitude" => self.pick(input(0), 1),
             "slope" => {
                 let (up, one) = (self.pick(input(1), 1), self.number(1.0));
@@ -469,12 +472,12 @@ impl<'a> Compiler<'a> {
         let shape = self.push(Op::Join, [height, size, density], 0, true);
         let light = self.push(Op::Join, [roughness, metallic, emission], 0, true);
         let outputs = [color, shape, light, translucency].map(|value| value.node);
-        let (full, cost, curvature) = self.emit(&outputs)?;
-        let (relief, _, _) = self.emit(&[self.zero(), height.node])?;
+        let (full, cost) = self.emit(&outputs)?;
+        let (relief, _) = self.emit(&[self.zero(), height.node])?;
         if cost > MAX_COST {
             return Err(format!("règle trop coûteuse : {cost} pour un maximum de {MAX_COST}"));
         }
-        Ok(Program { full, relief, uses_curvature: curvature, moves, cost })
+        Ok(Program { full, relief, moves, cost })
     }
 
     /// Nœud quelconque pour une sortie dont la valeur ne sert pas.
@@ -483,7 +486,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// Ordonne les nœuds utiles et leur attribue des registres, réutilisés dès que possible.
-    fn emit(&self, outputs: &[u16]) -> Result<(Vec<Instruction>, u32, bool), String> {
+    fn emit(&self, outputs: &[u16]) -> Result<(Vec<Instruction>, u32), String> {
         let mut last_use = vec![None; self.nodes.len()];
         for output in outputs {
             last_use[usize::from(*output)] = Some(usize::MAX);
@@ -501,7 +504,6 @@ impl<'a> Compiler<'a> {
         let mut place: Vec<u8> = (0..self.nodes.len()).map(|i| i.min(INPUTS) as u8).collect();
         let mut code = Vec::new();
         let mut cost = 0;
-        let mut curvature = false;
         for index in INPUTS..self.nodes.len() {
             if last_use[index].is_none() {
                 continue;
@@ -519,7 +521,6 @@ impl<'a> Compiler<'a> {
             let target = free.pop().ok_or("règle trop complexe : trop de valeurs simultanées")?;
             place[index] = target;
             cost += node.op.cost(node.extra);
-            curvature |= node.op == Op::Pick && node.args[0] == 3 && node.extra == 1;
             code.push(match node.op {
                 Op::Constant => Instruction::constant(target, node.constant),
                 op => Instruction::new(op, target, args, node.extra),
@@ -532,7 +533,7 @@ impl<'a> Compiler<'a> {
         if code.len() > MAX_INSTRUCTIONS {
             return Err(format!("règle trop longue : {} instructions", code.len()));
         }
-        Ok((code, cost, curvature))
+        Ok((code, cost))
     }
 }
 

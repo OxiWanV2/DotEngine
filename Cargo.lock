@@ -224,6 +224,7 @@ dependencies = [
  "bytemuck",
  "dot-core",
  "dot-format",
+ "dot-material",
  "glam",
  "log",
  "png",

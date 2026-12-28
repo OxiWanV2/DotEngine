@@ -1,9 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
-use dot_core::build_tree;
-use dot_core::grid::PointGrid;
 use dot_core::pack::{SurfaceTable, pack_node, unpack};
 use dot_core::rng::Rng;
+use dot_core::{PointIndex, build_tree};
 use dot_format::{Dot, Grid, Limits, Model};
 use glam::Vec3;
 
@@ -27,7 +26,7 @@ fn sorted(model: &Model) -> Vec<[u32; 3]> {
 }
 
 #[test]
-fn tree_is_valid_and_keeps_every_dot() {
+fn la_hierarchie_est_valide_et_garde_chaque_point() {
     for count in [0, 1, 2, 500, 60_000] {
         let mut model = sphere(count, 2.0);
         let before = sorted(&model);
@@ -38,7 +37,7 @@ fn tree_is_valid_and_keeps_every_dot() {
 }
 
 #[test]
-fn dots_stay_inside_their_node() {
+fn les_points_restent_dans_leur_noeud() {
     let mut model = sphere(60_000, 2.0);
     build_tree(&mut model);
     for node in &model.tree.as_ref().unwrap().nodes {
@@ -51,7 +50,7 @@ fn dots_stay_inside_their_node() {
 }
 
 #[test]
-fn any_prefix_is_evenly_spread() {
+fn chaque_palier_est_reparti_regulierement() {
     let mut model = sphere(80_000, 2.0);
     build_tree(&mut model);
     let root = &model.tree.as_ref().unwrap().nodes[0];
@@ -62,11 +61,11 @@ fn any_prefix_is_evenly_spread() {
         }
         let points: Vec<Vec3> = model.dots[..count].iter().map(|dot| dot.position.into()).collect();
         let radius = root.spacing * (-root.lod_step * (step + 1) as f32).exp2();
-        let grid = PointGrid::new(&points, radius);
+        let index = PointIndex::new(&points);
 
         let closest = points
             .iter()
-            .map(|&point| grid.nearest(point, 2, radius * 8.0)[1].1.sqrt())
+            .map(|&point| index.nearest(point, 2, radius * 8.0)[1].1.sqrt())
             .fold(f32::INFINITY, f32::min);
         assert!(closest > radius * 0.8, "palier {step} : {closest} pour {radius}");
 
@@ -74,14 +73,14 @@ fn any_prefix_is_evenly_spread() {
         let mut rng = Rng::new(3);
         for _ in 0..500 {
             let probe = rng.direction() * 2.0 + Vec3::new(3.0, -2.0, 5.0);
-            let gap = grid.nearest(probe, 1, radius * 8.0)[0].1.sqrt();
+            let gap = index.nearest(probe, 1, radius * 8.0)[0].1.sqrt();
             assert!(gap < radius * 1.7, "palier {step} : trou de {gap} pour {radius}");
         }
     }
 }
 
 #[test]
-fn duplicates_do_not_stall_the_build() {
+fn des_points_confondus_ne_bloquent_pas_la_construction() {
     let dots = vec![Dot::new([1.0, 2.0, 3.0], 0.1, [255; 4]); 30_000];
     let mut model = Model::from_dots(dots);
     build_tree(&mut model);
@@ -90,7 +89,7 @@ fn duplicates_do_not_stall_the_build() {
 }
 
 #[test]
-fn distant_clusters_get_their_own_roots() {
+fn des_amas_eloignes_ont_chacun_leur_racine() {
     let mut model = sphere(20_000, 1.0);
     let far: Vec<Dot> = model
         .dots
@@ -107,7 +106,7 @@ fn distant_clusters_get_their_own_roots() {
 }
 
 #[test]
-fn packing_keeps_positions_within_the_local_spacing() {
+fn l_empaquetage_respecte_l_ecart_entre_points() {
     let mut model = sphere(60_000, 2.0);
     build_tree(&mut model);
     let mut surfaces = SurfaceTable::default();
@@ -127,7 +126,39 @@ fn packing_keeps_positions_within_the_local_spacing() {
 }
 
 #[test]
-fn voxels_are_packed_exactly() {
+fn un_modele_clairseme_garde_des_positions_precises() {
+    let lights = (0..200).map(|index| {
+        let along = index as f32 * 5.0;
+        Dot::new([along, (along * 0.01).sin() * 20.0, 0.0], 0.05, [255, 220, 160, 255])
+    });
+    let mut model = Model::from_dots(lights.collect());
+    build_tree(&mut model);
+    model.validate(&Limits::default()).unwrap();
+    let mut surfaces = SurfaceTable::default();
+    for node in &model.tree.as_ref().unwrap().nodes {
+        let dots = &model.dots[node.dots()];
+        for (dot, packed) in dots.iter().zip(pack_node(node, dots, &mut surfaces)) {
+            let error = unpack(node, packed).position.distance(dot.position.into());
+            assert!(error < 0.02, "décalage de {error}");
+        }
+    }
+}
+
+#[test]
+fn un_nuage_tres_etendu_n_a_pas_trop_de_racines() {
+    let mut rng = Rng::new(2);
+    let stars = (0..40_000).map(|_| {
+        let place = rng.direction() * rng.range(100.0, 1000.0);
+        Dot::new(place.into(), 0.01, [255; 4])
+    });
+    let mut model = Model::from_dots(stars.collect());
+    build_tree(&mut model);
+    model.validate(&Limits::default()).unwrap();
+    assert!(model.tree.unwrap().roots <= 625);
+}
+
+#[test]
+fn les_voxels_sont_empaquetes_exactement() {
     let cell = 0.1;
     let mut dots = Vec::new();
     for x in 0..90 {

@@ -20,7 +20,7 @@ fn reseal(bytes: &mut [u8]) {
 }
 
 #[test]
-fn every_truncation_is_rejected() {
+fn tout_fichier_tronque_est_refuse() {
     let bytes = full_model().to_bytes().unwrap();
     for length in 0..bytes.len() {
         assert!(load(&bytes[..length]).is_err(), "accepté à {length} octets");
@@ -28,7 +28,7 @@ fn every_truncation_is_rejected() {
 }
 
 #[test]
-fn every_flipped_byte_is_detected() {
+fn tout_octet_altere_est_detecte() {
     let mut bytes = full_model().to_bytes().unwrap();
     for index in 0..bytes.len() {
         for mask in [0x01, 0x80, 0xff] {
@@ -41,14 +41,14 @@ fn every_flipped_byte_is_detected() {
 }
 
 #[test]
-fn trailing_data_is_rejected() {
+fn des_donnees_en_trop_sont_refusees() {
     let mut bytes = full_model().to_bytes().unwrap();
     bytes.push(0);
     assert!(matches!(load(&bytes), Err(FormatError::Corrupt(_))));
 }
 
 #[test]
-fn declared_sizes_never_exceed_the_file() {
+fn une_taille_annoncee_ne_depasse_jamais_le_fichier() {
     let original = full_model().to_bytes().unwrap();
     let count = u32::from_le_bytes(original[8..12].try_into().unwrap()) as usize;
     for entry in 0..count {
@@ -63,7 +63,7 @@ fn declared_sizes_never_exceed_the_file() {
 }
 
 #[test]
-fn unknown_chunks_follow_the_case_rule() {
+fn un_bloc_inconnu_suit_la_regle_de_casse() {
     let mut bytes = Model::new().to_bytes().unwrap();
     let find = |bytes: &[u8], tag: &[u8]| bytes.windows(4).position(|w| w == tag).unwrap();
 
@@ -82,7 +82,7 @@ fn unknown_chunks_follow_the_case_rule() {
 }
 
 #[test]
-fn limits_are_enforced() {
+fn les_limites_sont_respectees() {
     let bytes = full_model().to_bytes().unwrap();
     let base = Limits::default();
     for limits in [
@@ -102,7 +102,7 @@ fn limits_are_enforced() {
 }
 
 #[test]
-fn invalid_models_are_never_written() {
+fn un_modele_invalide_n_est_jamais_ecrit() {
     let breakages: [fn(&mut Model); 16] = [
         |m| m.dots[2].position[1] = f32::NAN,
         |m| m.dots[2].position[1] = 1.0e9,
@@ -129,7 +129,7 @@ fn invalid_models_are_never_written() {
 }
 
 #[test]
-fn random_garbage_never_panics() {
+fn des_octets_au_hasard_ne_font_jamais_paniquer() {
     let original = full_model().to_bytes().unwrap();
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     let mut random = || {

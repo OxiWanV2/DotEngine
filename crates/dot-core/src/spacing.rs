@@ -1,6 +1,6 @@
 use glam::Vec3;
 
-use crate::grid::PointGrid;
+use crate::neighbours::PointIndex;
 use crate::rng::Rng;
 
 const NEIGHBOURS: usize = 8;
@@ -11,8 +11,8 @@ fn poisson_radius(distance: f32, neighbours: usize) -> f32 {
     distance * (0.7 * std::f32::consts::PI / neighbours as f32).sqrt()
 }
 
-fn local_spacing(grid: &PointGrid, point: Vec3, reach: f32) -> Option<f32> {
-    let found = grid.nearest(point, NEIGHBOURS + 1, reach);
+fn local_spacing(index: &PointIndex, point: Vec3) -> Option<f32> {
+    let found = index.nearest(point, NEIGHBOURS + 1, f32::INFINITY);
     let (_, farthest) = *found.last()?;
     let neighbours = found.len() - 1;
     (neighbours > 0 && farthest > 0.0).then(|| poisson_radius(farthest.sqrt(), neighbours))
@@ -27,35 +27,22 @@ fn median(values: &mut [f32]) -> Option<f32> {
 #[derive(Debug)]
 pub struct SpacingField<'a> {
     points: &'a [Vec3],
-    grid: PointGrid<'a>,
+    index: PointIndex,
     typical: f32,
 }
 
 impl<'a> SpacingField<'a> {
     pub fn new(points: &'a [Vec3]) -> Self {
-        let (min, max) = extent(points);
-        let sides = (max - min).max(Vec3::splat(1.0e-6));
-        let area = 2.0 * (sides.x * sides.y + sides.y * sides.z + sides.z * sides.x);
-        let mut cell = (area / points.len().max(1) as f32).sqrt().max(1.0e-5);
+        let index = PointIndex::new(points);
         let mut rng = Rng::new(points.len() as u64);
-
-        // L'aire de la boîte n'est qu'une première estimation : on l'affine sur un échantillon.
-        for _ in 0..4 {
-            let grid = PointGrid::new(points, cell);
-            let mut sample: Vec<f32> = (0..points.len().min(512))
-                .filter_map(|_| {
-                    let point = points[rng.below(points.len() as u32) as usize];
-                    local_spacing(&grid, point, cell * 8.0)
-                })
-                .collect();
-            let typical = median(&mut sample).unwrap_or(cell);
-            let settled = (0.25..=1.5).contains(&(typical / cell));
-            if settled {
-                return Self { points, grid, typical };
-            }
-            cell = (typical * 1.5).max(1.0e-6);
-        }
-        Self { points, grid: PointGrid::new(points, cell), typical: cell }
+        let mut sample: Vec<f32> = (0..points.len().min(512))
+            .filter_map(|_| {
+                let point = points[rng.below(points.len() as u32) as usize];
+                local_spacing(&index, point)
+            })
+            .collect();
+        let typical = median(&mut sample).unwrap_or(0.0).max(1.0e-6);
+        Self { points, index, typical }
     }
 
     pub fn typical(&self) -> f32 {
@@ -68,9 +55,7 @@ impl<'a> SpacingField<'a> {
         let mut sample: Vec<f32> = indices
             .iter()
             .step_by(step)
-            .filter_map(|&index| {
-                local_spacing(&self.grid, self.points[index as usize], self.typical * 8.0)
-            })
+            .filter_map(|&index| local_spacing(&self.index, self.points[index as usize]))
             .collect();
         median(&mut sample).unwrap_or(self.typical)
     }

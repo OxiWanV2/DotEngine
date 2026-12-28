@@ -48,8 +48,9 @@ impl Sampler {
                     start + Vec2::new(step(0.754_877_666_246_692_7), step(0.569_840_290_998_053_2));
                 let dot = place(spot.fract());
                 let position = dot.position.into();
-                if self.set.is_free_within(position, self.spacing * tightness) {
-                    self.set.insert(position);
+                let normal = dot.normal().map_or(Vec3::ZERO, Vec3::from);
+                if self.set.is_free(position, normal, self.spacing * tightness) {
+                    self.set.insert(position, normal);
                     self.dots.push(dot);
                 }
             }

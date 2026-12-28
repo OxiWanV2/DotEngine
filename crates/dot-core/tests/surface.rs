@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used)]
 
-use dot_core::grid::PointGrid;
 use dot_core::noise::{cells, fbm, noise};
 use dot_core::rng::Rng;
 use dot_core::voxel::{Occupancy, voxel_model};
-use dot_core::{Primitive, estimate_normals};
+use dot_core::{PointIndex, Primitive, cell_radii, estimate_normals};
+use dot_format::Dot;
 use glam::{IVec3, Vec2, Vec3};
 
 const PRIMITIVES: [Primitive; 7] = [
@@ -36,18 +36,94 @@ fn les_primitives_sont_couvertes_sans_trou_ni_amas() {
     for primitive in PRIMITIVES {
         let dots = primitive.sample(spacing, [255; 4], 7);
         let points: Vec<Vec3> = dots.iter().map(|dot| dot.position.into()).collect();
-        let grid = PointGrid::new(&points, spacing);
+        let index = PointIndex::new(&points);
         let expected = 0.62 * area(primitive) / (spacing * spacing);
         let ratio = points.len() as f32 / expected;
         assert!((0.85..1.25).contains(&ratio), "{primitive:?} : {ratio}");
 
-        for &point in points.iter().step_by(17) {
-            let near = grid.nearest(point, 2, 1.0);
-            assert!(near[1].1.sqrt() >= spacing * 0.899, "{primitive:?}");
+        // Les deux faces d'une arête vive se couvrent séparément.
+        let gap = |dot: &Dot, itself: usize| {
+            let normal = Vec3::from(dot.normal().unwrap());
+            let near = index.nearest(dot.position.into(), 24, 1.0);
+            let mut near = near.iter().filter(|(other, _)| {
+                normal.dot(dots[*other as usize].normal().unwrap().into()) >= 0.5
+            });
+            near.nth(itself).unwrap().1.sqrt() / spacing
+        };
+        for dot in dots.iter().step_by(17) {
+            assert!(gap(dot, 1) >= 0.899, "{primitive:?}");
         }
         for candidate in primitive.sample(spacing * 0.7, [255; 4], 99) {
-            let gap = grid.nearest(candidate.position.into(), 1, 1.0)[0].1.sqrt();
-            assert!(gap < spacing * 1.15, "{primitive:?} : trou de {}", gap / spacing);
+            let gap = gap(&candidate, 0);
+            assert!(gap < 1.15, "{primitive:?} : trou de {gap}");
+        }
+    }
+}
+
+#[test]
+fn les_voisins_sont_les_memes_qu_en_les_essayant_tous() {
+    let mut rng = Rng::new(4);
+    let mut points: Vec<Vec3> = (0..900).map(|_| rng.direction() * rng.range(0.5, 1.0)).collect();
+    points.extend((0..100).map(|_| Vec3::ONE + rng.direction() * 1.0e-4));
+    points.extend([Vec3::NEG_ONE; 50]);
+    for size in [0, 1, 7, 8, 9, 200, points.len()] {
+        let points = &points[..size];
+        let index = PointIndex::new(points);
+        for _ in 0..200 {
+            let centre = match points.len() {
+                0 => Vec3::ZERO,
+                count => points[rng.below(count as u32) as usize] + rng.direction() * 1.0e-3,
+            };
+            let (count, reach) = (rng.below(20) as usize, rng.range(0.0, 1.5));
+            let mut expected: Vec<f32> =
+                points.iter().map(|p| p.distance_squared(centre)).collect();
+            expected.sort_unstable_by(f32::total_cmp);
+            expected.retain(|distance| *distance <= reach * reach);
+            expected.truncate(count);
+            let found = index.nearest(centre, count, reach);
+            assert_eq!(found.iter().map(|(_, distance)| *distance).collect::<Vec<_>>(), expected);
+            for (other, distance) in found {
+                assert_eq!(points[other as usize].distance_squared(centre), distance);
+            }
+        }
+    }
+}
+
+/// Un modèle reçu peut empiler tous ses points au même endroit pour bloquer le moteur.
+#[test]
+fn des_points_entasses_ne_ralentissent_pas_les_recherches() {
+    let mut rng = Rng::new(8);
+    let spread: Vec<Vec3> = (0..100_000).map(|_| rng.direction() * 1.0e-4).collect();
+    for points in [vec![Vec3::ONE; 100_000], spread] {
+        let start = std::time::Instant::now();
+        estimate_normals(&points);
+        let dots: Vec<Dot> = points
+            .iter()
+            .map(|p| Dot::new((*p).into(), 1.0, [255; 4]).with_normal([0.0, 1.0, 0.0]))
+            .collect();
+        cell_radii(&dots);
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn les_disques_reduits_a_leur_cellule_couvrent_encore_la_surface() {
+    let spacing = 0.05;
+    for primitive in PRIMITIVES {
+        let dots = primitive.sample(spacing, [255; 4], 2);
+        let radii = cell_radii(&dots);
+        let mean = radii.iter().sum::<f32>() / radii.len() as f32;
+        assert!(mean < spacing, "{primitive:?} : {}", mean / spacing);
+        let points: Vec<Vec3> = dots.iter().map(|dot| dot.position.into()).collect();
+        let index = PointIndex::new(&points);
+        for probe in primitive.sample(spacing * 0.4, [255; 4], 5) {
+            let normal = Vec3::from(probe.normal().unwrap());
+            let covered =
+                index.nearest(probe.position.into(), 12, 1.0).iter().any(|(i, square)| {
+                    let owner = Vec3::from(dots[*i as usize].normal().unwrap());
+                    owner.dot(normal) > 0.5 && square.sqrt() <= radii[*i as usize] * 1.03
+                });
+            assert!(covered, "{primitive:?} : trou en {:?}", probe.position);
         }
     }
 }
@@ -75,7 +151,7 @@ fn les_normales_estimees_retrouvent_la_surface() {
             .count();
         // Les arêtes vives n'ont pas de normale définie : on tolère leurs points.
         let share = good as f32 / dots.len() as f32;
-        assert!(share > 0.85, "{primitive:?} : {share}");
+        assert!(share > 0.9, "{primitive:?} : {share}");
     }
 }
 

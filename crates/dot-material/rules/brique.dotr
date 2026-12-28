@@ -13,8 +13,10 @@ color = ramp(tone, #6e2f22, #8f4130, #a9573f, #7d3b2d) * (0.75 + 0.5 * wear)
 height = 0.012 * wear
 roughness = 0.88
 
-layer joint {
+layer smoothstep(0.6, 1, joint) {
     color = mix(#8f887c, #b5ada0, noise(p * 22, 2))
+}
+layer joint {
     height = -0.025
     roughness = 0.98
 }

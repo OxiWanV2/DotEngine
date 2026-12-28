@@ -4,10 +4,12 @@ use std::collections::BinaryHeap;
 use glam::{Mat3, Vec3};
 use rayon::prelude::*;
 
-use crate::grid::PointGrid;
+use crate::neighbours::PointIndex;
 use crate::spacing::SpacingField;
 
 const NEIGHBOURS: usize = 14;
+/// En nombre d'écarts entre points : au-delà, deux points n'appartiennent pas à la même surface.
+const REACH: f32 = 16.0;
 
 struct Link {
     cost: f32,
@@ -37,10 +39,10 @@ impl Ord for Link {
 
 /// Estime les normales d'un nuage brut, toutes orientées vers l'extérieur de la même surface.
 pub fn estimate_normals(points: &[Vec3]) -> Vec<Vec3> {
-    let cell = SpacingField::new(points).typical() * 2.0;
-    let grid = PointGrid::new(points, cell);
+    let reach = SpacingField::new(points).typical() * REACH;
+    let index = PointIndex::new(points);
     let around: Vec<Vec<(u32, f32)>> =
-        points.par_iter().map(|&point| grid.nearest(point, NEIGHBOURS, cell * 8.0)).collect();
+        points.par_iter().map(|&point| index.nearest(point, NEIGHBOURS, reach)).collect();
     let mut normals: Vec<Vec3> = around.par_iter().map(|near| plane_normal(points, near)).collect();
 
     // Un plan n'a pas de côté : on propage l'orientation de proche en proche, en commençant
@@ -61,8 +63,8 @@ pub fn estimate_normals(points: &[Vec3]) -> Vec<Vec3> {
         loop {
             for &(to, _) in &around[current as usize] {
                 if !settled[to as usize] {
-                    let agreement = normals[current as usize].dot(normals[to as usize]).abs();
-                    heap.push(Link { cost: 1.0 - agreement, from: current, to });
+                    let cost = 1.0 - agreement(points, &normals, current, to).abs();
+                    heap.push(Link { cost, from: current, to });
                 }
             }
             let Some(link) = std::iter::from_fn(|| heap.pop()).find(|l| !settled[l.to as usize])
@@ -70,13 +72,21 @@ pub fn estimate_normals(points: &[Vec3]) -> Vec<Vec3> {
                 break;
             };
             settled[link.to as usize] = true;
-            if normals[link.from as usize].dot(normals[link.to as usize]) < 0.0 {
+            if agreement(points, &normals, link.from, link.to) < 0.0 {
                 normals[link.to as usize] *= -1.0;
             }
             current = link.to;
         }
     }
     normals
+}
+
+/// Accord entre les normales de deux voisins. La seconde est vue en miroir dans le plan qui sépare
+/// les deux points : de part et d'autre d'une arête vive, elles se ressemblent alors.
+fn agreement(points: &[Vec3], normals: &[Vec3], from: u32, to: u32) -> f32 {
+    let (from, to) = (from as usize, to as usize);
+    let along = (points[to] - points[from]).normalize_or_zero();
+    normals[from].dot(normals[to] - 2.0 * normals[to].dot(along) * along)
 }
 
 fn plane_normal(points: &[Vec3], near: &[(u32, f32)]) -> Vec3 {

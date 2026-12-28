@@ -1,4 +1,4 @@
-use glam::{IVec3, Vec3};
+use glam::{UVec3, Vec3};
 
 use crate::rng::{hash, unit};
 
@@ -7,14 +7,10 @@ pub const MAX_OCTAVES: u32 = 8;
 const FAR: f32 = 1.0e6;
 
 /// Case du réseau et position dans cette case.
-fn locate(point: Vec3) -> (IVec3, Vec3) {
+fn locate(point: Vec3) -> (UVec3, Vec3) {
     let point = point.clamp(Vec3::splat(-FAR), Vec3::splat(FAR));
     let floor = point.floor();
-    (floor.as_ivec3(), point - floor)
-}
-
-fn lattice(cell: IVec3, seed: u32) -> u32 {
-    hash(cell.x as u32 ^ hash(cell.y as u32 ^ hash(cell.z as u32 ^ seed)))
+    (floor.as_ivec3().as_uvec3(), point - floor)
 }
 
 fn corner(value: u32) -> Vec3 {
@@ -26,13 +22,19 @@ fn corner(value: u32) -> Vec3 {
 pub fn noise(point: Vec3, seed: u32) -> f32 {
     let (cell, inside) = locate(point);
     let fade = inside * inside * inside * (inside * (inside * 6.0 - 15.0) + 10.0);
-    let at = |x: i32, y: i32, z: i32| {
-        let offset = IVec3::new(x, y, z);
-        corner(lattice(cell + offset, seed)).dot(inside - offset.as_vec3())
-    };
     let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let edge = |y: i32, z: i32| mix(at(0, y, z), at(1, y, z), fade.x);
-    let face = |z: i32| mix(edge(0, z), edge(1, z), fade.y);
+    let face = |z: u32| {
+        let layer = hash(cell.z.wrapping_add(z) ^ seed);
+        let edge = |y: u32| {
+            let row = hash(cell.y.wrapping_add(y) ^ layer);
+            let at = |x: u32| {
+                let offset = UVec3::new(x, y, z).as_vec3();
+                corner(hash(cell.x.wrapping_add(x) ^ row)).dot(inside - offset)
+            };
+            mix(at(0), at(1), fade.x)
+        };
+        mix(edge(0), edge(1), fade.y)
+    };
     1.4 * mix(face(0), face(1), fade.z)
 }
 
@@ -72,17 +74,23 @@ pub fn ridges(point: Vec3, octaves: u32, seed: u32) -> f32 {
 /// cellule, dans `[0, 1)`.
 pub fn cells(point: Vec3, seed: u32) -> (f32, f32, f32) {
     let (cell, inside) = locate(point);
-    let (mut first, mut second, mut identity) = (8.0f32, 8.0f32, 0u32);
-    for index in 0..27 {
-        let offset = IVec3::new(index % 3 - 1, index / 3 % 3 - 1, index / 9 - 1);
-        let value = lattice(cell + offset, seed);
-        let germ = offset.as_vec3() + (corner(value) * 0.5 + 0.5);
-        let distance = germ.distance(inside);
-        if distance < first {
-            (first, second, identity) = (distance, first, value);
-        } else {
-            second = second.min(distance);
+    let cell = UVec3::from_array(cell.to_array().map(|v| v.wrapping_sub(1)));
+    let (mut first, mut second, mut identity) = (64.0f32, 64.0f32, 0u32);
+    for z in 0..3 {
+        let layer = hash(cell.z.wrapping_add(z) ^ seed);
+        for y in 0..3 {
+            let row = hash(cell.y.wrapping_add(y) ^ layer);
+            for x in 0..3 {
+                let value = hash(cell.x.wrapping_add(x) ^ row);
+                let gap = UVec3::new(x, y, z).as_vec3() - 0.5 + corner(value) * 0.5 - inside;
+                let square = gap.length_squared();
+                if square < first {
+                    (first, second, identity) = (square, first, value);
+                } else {
+                    second = second.min(square);
+                }
+            }
         }
     }
-    (first, second, unit(hash(identity)))
+    (first.sqrt(), second.sqrt(), unit(hash(identity)))
 }

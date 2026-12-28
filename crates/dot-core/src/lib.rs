@@ -1,7 +1,9 @@
 //! Algorithmes sur les points, indépendants du GPU.
 
+mod cells;
 pub mod grid;
 mod layers;
+mod neighbours;
 pub mod noise;
 mod normals;
 pub mod pack;
@@ -12,6 +14,8 @@ pub mod surface;
 mod tree;
 pub mod voxel;
 
+pub use cells::cell_radii;
+pub use neighbours::PointIndex;
 pub use normals::estimate_normals;
 pub use pose::{Joint, Transform};
 pub use surface::{COVER, Primitive, Sampler};

@@ -104,7 +104,8 @@ impl Program {
             Range { low, high },
             Range::new(-1.0, 1.0),
             Range::new(0.0, 1.0),
-            Range { low: Vec3::new(0.0, -1.0, 0.0), high: Vec3::new(1.0, 1.0, 0.0) },
+            Range { low: Vec3::new(0.0, -1.0, 0.0), high: Vec3::ONE },
+            Range::new(-1.0, 1.0),
         ];
         registers[..INPUTS].copy_from_slice(&inputs);
         let mut outputs = [Range::ZERO; OUTPUTS];

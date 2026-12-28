@@ -4,9 +4,9 @@ use glam::Vec3;
 
 pub const REGISTERS: usize = 32;
 pub const MAX_INSTRUCTIONS: usize = 256;
-/// Registres remplis avant l'exécution : position, normale, couleur du point, puis valeur
-/// aléatoire et courbure.
-pub(crate) const INPUTS: usize = 4;
+/// Registres remplis avant l'exécution : position, normale, couleur du point, puis tirage,
+/// courbure et tirage du point d'origine, enfin place dans ce point.
+pub(crate) const INPUTS: usize = 5;
 pub(crate) const OUTPUTS: usize = 4;
 /// Étale le bruit pour qu'il occupe à peu près tout l'intervalle `[0, 1]`.
 const NOISE_GAIN: f32 = 0.7;
@@ -18,46 +18,41 @@ macro_rules! opcodes {
         pub(crate) enum Op { $($name),* }
 
         impl Op {
-            const ALL: &'static [(Op, &'static str)] = &[$((Op::$name, $wgsl)),*];
+            /// Chaque opération et son écriture en WGSL.
+            pub(crate) const ALL: &'static [(Op, &'static str)] = &[$((Op::$name, $wgsl)),*];
         }
     };
 }
 
 opcodes! {
-    Constant = "OP_CONSTANT",
-    Pick = "OP_PICK",
-    Join = "OP_JOIN",
-    Add = "OP_ADD",
-    Sub = "OP_SUB",
-    Mul = "OP_MUL",
-    Div = "OP_DIV",
-    Min = "OP_MIN",
-    Max = "OP_MAX",
-    Pow = "OP_POW",
-    Step = "OP_STEP",
-    Mod = "OP_MOD",
-    Abs = "OP_ABS",
-    Floor = "OP_FLOOR",
-    Fract = "OP_FRACT",
-    Sqrt = "OP_SQRT",
-    Sin = "OP_SIN",
-    Cos = "OP_COS",
-    Mix = "OP_MIX",
-    Smoothstep = "OP_SMOOTHSTEP",
-    Dot = "OP_DOT",
-    Length = "OP_LENGTH",
-    Normalize = "OP_NORMALIZE",
-    Noise = "OP_NOISE",
-    Ridges = "OP_RIDGES",
-    Cells = "OP_CELLS",
-    Turbulence = "OP_TURBULENCE",
-    Output = "OP_OUTPUT",
-}
-
-/// Constantes à placer en tête du shader qui exécute les règles.
-pub fn wgsl_opcodes() -> String {
-    let lines = Op::ALL.iter().map(|(op, name)| format!("const {name} = {}u;\n", *op as u8));
-    lines.collect()
+    Constant = "",
+    Pick = "vec3f($a[min($x, 2u)])",
+    Join = "vec3f($a.x, $b.x, $c.x)",
+    Add = "$a + $b",
+    Sub = "$a - $b",
+    Mul = "$a * $b",
+    Div = "$a / nonzero($b)",
+    Min = "min($a, $b)",
+    Max = "max($a, $b)",
+    Pow = "pow(max($a, vec3f(1.0e-6)), $b)",
+    Step = "select(vec3f(0.0), vec3f(1.0), $b >= $a)",
+    Mod = "modulo($a, $b)",
+    Abs = "abs($a)",
+    Floor = "floor($a)",
+    Fract = "$a - floor($a)",
+    Sqrt = "sqrt(max($a, vec3f(0.0)))",
+    Sin = "sin($a)",
+    Cos = "cos($a)",
+    Mix = "$a + ($b - $a) * $c",
+    Smoothstep = "ease($a, $b, $c)",
+    Dot = "vec3f(dot($a, $b))",
+    Length = "vec3f(length($a))",
+    Normalize = "$a / max(length($a), 1.0e-6)",
+    Noise = "vec3f(clamp(0.5 + 0.7 * fbm($a, $x, 0u), 0.0, 1.0))",
+    Ridges = "vec3f(ridges($a, $x, 0u))",
+    Cells = "gaps(cells($a, 0u))",
+    Turbulence = "vec3f(noise($a, 11u), noise($a, 23u), noise($a, 37u))",
+    Output = "$a",
 }
 
 impl Op {
@@ -176,6 +171,10 @@ pub struct Site {
     pub random: f32,
     /// Positive sur une arête, négative dans un creux.
     pub curvature: f32,
+    /// Valeur propre au point posé par l'auteur, commune à tous les détails qui en sont tirés.
+    pub piece: f32,
+    /// Place dans ce point, de -1 à 1 selon x et y. Zéro pour le point lui-même.
+    pub spot: Vec3,
 }
 
 /// Résultat d'une règle, ramené dans des bornes sûres.
@@ -198,7 +197,6 @@ pub struct Painted {
 pub struct Program {
     pub(crate) full: Vec<Instruction>,
     pub(crate) relief: Vec<Instruction>,
-    pub(crate) uses_curvature: bool,
     pub(crate) moves: bool,
     pub(crate) cost: u32,
 }
@@ -209,8 +207,20 @@ impl Program {
         (&self.full, &self.relief)
     }
 
+    fn reads(&self, test: impl Fn(&Decoded) -> bool) -> bool {
+        self.full.iter().map(Instruction::decode).any(|one| one.op != Op::Constant && test(&one))
+    }
+
     pub fn uses_curvature(&self) -> bool {
-        self.uses_curvature
+        self.reads(|one| one.op == Op::Pick && one.args[0] == 3 && one.extra == 1)
+    }
+
+    /// La règle dessine dans chaque point au lieu de couvrir une surface : elle se sert de
+    /// `piece` ou de `spot`.
+    pub fn draws_dots(&self) -> bool {
+        self.reads(|one| {
+            one.args.contains(&4) || (one.op == Op::Pick && one.args[0] == 3 && one.extra == 2)
+        })
     }
 
     /// La règle déplace des points le long de la normale.
@@ -253,7 +263,8 @@ fn execute(code: &[Instruction], site: &Site) -> [Vec3; OUTPUTS] {
     registers[0] = site.position;
     registers[1] = site.normal;
     registers[2] = site.base;
-    registers[3] = Vec3::new(site.random, site.curvature, 0.0);
+    registers[3] = Vec3::new(site.random, site.curvature, site.piece);
+    registers[4] = site.spot;
     let mut outputs = [Vec3::ZERO; OUTPUTS];
     for instruction in code {
         let Decoded { op, target, args, extra, constant } = instruction.decode();

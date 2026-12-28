@@ -4,6 +4,6 @@ let fuzz = noise(p * 34, 2)
 
 color = ramp(0.6 * cushion + 0.4 * fuzz, #1f3312, #3c5c1e, #64882f, #92b04a)
 height = 0.07 * cushion + 0.014 * fuzz
-size = 0.8 + 0.4 * random
+size = 1 + 0.3 * random
 roughness = 1
 translucency = 0.3

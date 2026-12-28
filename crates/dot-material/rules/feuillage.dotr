@@ -1,7 +1,15 @@
-// Feuilles serrées : chaque point est une feuille.
+// Feuilles serrées : chaque point posé est une feuille, dont la forme n'apparaît que de près.
 let clump = noise(p * 2.2, 3)
+let angle = 2 * pi * piece
+let u = abs(spot.x * cos(angle) + spot.y * sin(angle))
+let v = spot.y * cos(angle) - spot.x * sin(angle)
+let rib = smoothstep(0.07, 0.02, u)
+let veins = smoothstep(0.35, 0.05, abs(fract(v * 4 - u * 3) - 0.5))
 
-color = ramp(0.65 * clump + 0.35 * random, #1f3d14, #38611e, #5b8a2c, #8fb046)
-size = 0.75 + 0.6 * random
+color = ramp(0.65 * clump + 0.35 * piece, #1f3d14, #38611e, #5b8a2c, #8fb046)
+color = color * (0.9 + 0.12 * veins) + 0.1 * rib
+density = step(u, 0.62 * (1 - v * v))
+height = 0.02 * u
+size = 1.1 + 0.6 * piece
 roughness = 0.7
 translucency = 0.6
