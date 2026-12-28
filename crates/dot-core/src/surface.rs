@@ -36,8 +36,8 @@ impl Sampler {
     }
 
     /// Couvre une surface d'aire donnée. `place` reçoit deux coordonnées dans `[0, 1)` et doit
-    /// leur faire correspondre un point de densité uniforme.
-    pub fn cover(&mut self, area: f32, mut place: impl FnMut(Vec2) -> Dot) {
+    /// leur faire correspondre un point de densité uniforme, ou rien là où la surface est percée.
+    pub fn cover(&mut self, area: f32, mut place: impl FnMut(Vec2) -> Option<Dot>) {
         for tightness in PASSES {
             let wanted = area / (self.spacing * self.spacing) * CANDIDATES + self.rng.unit();
             let start = Vec2::new(self.rng.unit(), self.rng.unit());
@@ -46,7 +46,9 @@ impl Sampler {
                 let step = |ratio: f64| (f64::from(index) * ratio).fract() as f32;
                 let spot =
                     start + Vec2::new(step(0.754_877_666_246_692_7), step(0.569_840_290_998_053_2));
-                let dot = place(spot.fract());
+                let Some(dot) = place(spot.fract()) else {
+                    continue;
+                };
                 let position = dot.position.into();
                 let normal = dot.normal().map_or(Vec3::ZERO, Vec3::from);
                 if self.set.is_free(position, normal, self.spacing * tightness) {
@@ -57,8 +59,21 @@ impl Sampler {
         }
     }
 
+    /// Retient l'emplacement s'il est assez loin de tous les précédents.
+    pub fn try_place(&mut self, position: Vec3, normal: Vec3) -> bool {
+        let is_free = self.set.is_free(position, normal, self.spacing);
+        if is_free {
+            self.set.insert(position, normal);
+        }
+        is_free
+    }
+
     /// Couvre un triangle. `place` reçoit des coordonnées barycentriques.
-    pub fn triangle(&mut self, corners: [Vec3; 3], mut place: impl FnMut(Vec3, Vec3) -> Dot) {
+    pub fn triangle(
+        &mut self,
+        corners: [Vec3; 3],
+        mut place: impl FnMut(Vec3, Vec3) -> Option<Dot>,
+    ) {
         let [a, b, c] = corners;
         let area = (b - a).cross(c - a).length() * 0.5;
         self.cover(area, |spot| {
@@ -89,7 +104,7 @@ impl Primitive {
     pub fn sample(self, spacing: f32, color: [u8; 4], seed: u64) -> Vec<Dot> {
         let mut sampler = Sampler::new(spacing, seed);
         let dot = |position: Vec3, normal: Vec3| {
-            Dot::new(position.into(), spacing * COVER, color).with_normal(normal.into())
+            Some(Dot::new(position.into(), spacing * COVER, color).with_normal(normal.into()))
         };
         let ring = |turn: f32| {
             let (sin, cos) = (turn * TAU).sin_cos();

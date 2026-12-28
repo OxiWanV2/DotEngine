@@ -4,6 +4,8 @@ use std::hash::{BuildHasherDefault, Hasher};
 use glam::{IVec3, Vec3};
 use rayon::prelude::*;
 
+use crate::grid::cell_at;
+
 /// L'espacement diminue d'un quart d'octave d'une couche à la suivante.
 pub(crate) const LAYERS_PER_LEVEL: u32 = 4;
 /// La racine part de sa propre taille et descend à 1/64, chaque niveau suivant divise par deux.
@@ -107,7 +109,7 @@ fn refine(
     count: u32,
 ) -> (Vec<(u32, u32)>, Vec<u32>) {
     let side = BLOCK_RADII * layer_radius(size, first);
-    let cell_of = |index: u32| ((points[index as usize] - min) / side).floor().as_ivec3();
+    let cell_of = |index: u32| cell_at((points[index as usize] - min) / side);
 
     let mut tagged: Vec<Tagged> = Vec::with_capacity(accepted.len() + waiting.len());
     tagged.extend(accepted.iter().map(|&(index, layer)| Tagged {

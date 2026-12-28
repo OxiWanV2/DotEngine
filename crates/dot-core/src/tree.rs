@@ -4,6 +4,7 @@ use dot_format::{Dot, LOD_STEPS, Model, Node, Tree};
 use glam::{IVec3, Vec3};
 use rayon::prelude::*;
 
+use crate::grid::cell_at;
 use crate::layers::{LAYERS_PER_LEVEL, MAX_LEVEL, assign_layers, first_layer};
 use crate::rng::Rng;
 use crate::spacing::{SpacingField, extent};
@@ -78,7 +79,7 @@ fn build_group(dots: &[Dot], indices: &[u32], cell: Option<(Vec3, f32)>) -> Vec<
     let mut cells: HashMap<IVec3, Vec<u32>> = HashMap::new();
     loop {
         for (local, point) in points.iter().enumerate() {
-            let key = ((point - origin) / size).floor().as_ivec3();
+            let key = cell_at((point - origin) / size);
             cells.entry(key).or_default().push(local as u32);
         }
         if cells.len() <= (points.len() / ROOT_DOTS).max(MANY_ROOTS) {
