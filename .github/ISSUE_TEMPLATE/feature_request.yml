@@ -1,0 +1,18 @@
+name: Proposer une idée
+description: Une fonctionnalité ou une amélioration
+labels: ["idée"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: Besoin
+      description: Quel problème cherchez-vous à résoudre ?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposition
+      description: Comment l'imaginez-vous ? Rappel, dans DotEngine tout est point.
+    validations:
+      required: false

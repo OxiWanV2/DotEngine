@@ -1,0 +1,15 @@
+target/
+build/
+dist/
+out/
+
+.env
+.env.*
+*.pem
+*.key
+
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
