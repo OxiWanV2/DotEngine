@@ -1,0 +1,14 @@
+// Acier brossé, piqué de rouille.
+let brush = noise(vec(p.x * 3, p.y * 90, p.z * 3), 2)
+let wear = noise(warp(p * 1.4, 0.5), 5)
+
+color = mix(#8b9096, #c3c8cd, 0.5 * brush + 0.5 * wear)
+metallic = 1
+roughness = 0.28 + 0.18 * brush
+
+layer smoothstep(0.56, 0.68, wear) {
+    color = ramp(noise(p * 16, 4), #3b1d10, #6f3315, #a4541f, #c27a35)
+    height = 0.012 * noise(p * 20, 3)
+    metallic = 0
+    roughness = 0.95
+}

@@ -1,0 +1,18 @@
+// Planches verticales de bois veiné.
+let u = mix(p.x, p.z, step(0.5, abs(n.x)))
+let plank = floor(u * 3)
+let gap = abs(fract(u * 3) - 0.5) * 2
+let shift = patches(vec(plank, 0, 0) + 0.5)
+let ring = length(vec(fract(u * 3) - 0.5, 0, 0.6 + shift)) * 14
+let vein = 0.5 + 0.5 * sin(ring * 3 + 7 * noise(vec(u * 5, p.y * 0.7 + shift * 9, shift * 4), 3))
+let grain = noise(vec(p.x * 45, p.y * 2.5, p.z * 45), 2)
+
+color = ramp(0.55 * vein + 0.45 * grain, #6b4526, #8f6239, #b38753) * (0.8 + 0.35 * shift)
+height = 0.006 * vein + 0.004 * grain
+roughness = 0.65
+
+layer smoothstep(0.94, 0.98, gap) {
+    color = #241710
+    height = -0.02
+    roughness = 1
+}

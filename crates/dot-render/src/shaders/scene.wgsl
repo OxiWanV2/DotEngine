@@ -19,6 +19,9 @@ struct View {
     reach: f32,
     jitter: vec2f,
     past_jitter: vec2f,
+    // Écart visé entre points de détail, en pixels, zéro pour ne pas en générer.
+    detail: f32,
+    unused: vec3f,
 }
 
 struct Node {
@@ -58,6 +61,12 @@ struct Surface {
     alpha: f32,
     size: f32,
     flags: u32,
+    // Première instruction de la règle, puis longueurs de la règle et de son calcul de hauteur.
+    rule: u32,
+    rule_size: u32,
+    relief: f32,
+    // Numéro qui désigne la règle dans sa traduction.
+    rule_index: u32,
 }
 
 struct Loose {
@@ -67,8 +76,9 @@ struct Loose {
     color: u32,
     normal: u32,
     surface: u32,
-    seed: u32,
-    unused: u32,
+    // Propriétés de lumière et normale avant relief, pour un point de détail seulement.
+    light: u32,
+    flat_normal: u32,
 }
 
 const VIEW_FLAT = 1u;
@@ -84,8 +94,11 @@ const SOLID = 1u << 20u;
 const CUBE = 1u << 21u;
 const SOFT = 1u << 22u;
 const ROUND = 1u << 23u;
+// La règle dessine dans chaque point au lieu de couvrir une surface.
+const WHOLE = 1u << 24u;
 
 const LOOSE = 0x80000000u;
+const GENERATED = 0x40000000u;
 const BATCH_DOTS = 128u;
 const NO_NORMAL = 0xffffu;
 
@@ -101,6 +114,21 @@ fn unit(value: u32) -> f32 {
 
 fn unpack_normal(packed: u32) -> vec3f {
     var p = vec2f(f32(packed & 255u), f32(packed >> 8u & 255u)) / 127.0 - 1.0;
+    let z = 1.0 - abs(p.x) - abs(p.y);
+    let fold = max(-z, 0.0);
+    p += select(vec2f(fold), vec2f(-fold), p >= vec2f(0.0));
+    return normalize(vec3f(p, z));
+}
+
+// Variante sur 32 bits, pour les points de détail.
+fn pack_fine_normal(n: vec3f) -> u32 {
+    let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    let folded = (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
+    return pack2x16snorm(select(p, folded, n.z < 0.0));
+}
+
+fn unpack_fine_normal(packed: u32) -> vec3f {
+    var p = unpack2x16snorm(packed);
     let z = 1.0 - abs(p.x) - abs(p.y);
     let fold = max(-z, 0.0);
     p += select(vec2f(fold), vec2f(-fold), p >= vec2f(0.0));

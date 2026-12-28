@@ -12,6 +12,8 @@ pub enum RenderError {
     Surface(#[from] wgpu::CreateSurfaceError),
     #[error("mémoire du GPU insuffisante pour {0} points")]
     OutOfMemory(u64),
+    #[error(transparent)]
+    Material(#[from] dot_material::MaterialError),
     #[error("lecture de l'image rendue impossible : {0}")]
     Capture(String),
     #[error("écriture de l'image impossible : {0}")]
@@ -30,6 +32,8 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
 }
 
+/// Tampons lus et écrits par la passe la plus gourmande, le tri des détails.
+const STORAGE_BUFFERS: u32 = 15;
 const OPTIONAL: Features = Features::TIMESTAMP_QUERY
     .union(Features::SHADER_INT64)
     .union(Features::SHADER_INT64_ATOMIC_MIN_MAX);
@@ -59,6 +63,9 @@ impl Gpu {
         }
         if !flags.contains(wgpu::DownlevelFlags::VERTEX_STORAGE) {
             return Err(unsupported("tampons de stockage dans les vertex shaders"));
+        }
+        if adapter.limits().max_storage_buffers_per_shader_stage < STORAGE_BUFFERS {
+            return Err(unsupported("quinze tampons de stockage par étape de calcul"));
         }
 
         let (device, queue) =

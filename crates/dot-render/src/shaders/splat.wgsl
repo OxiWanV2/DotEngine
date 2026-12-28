@@ -1,4 +1,5 @@
 @group(2) @binding(0) var<storage, read> list: array<u32>;
+@group(2) @binding(1) var<storage, read> generated: array<Loose>;
 
 struct Splat {
     @builtin(position) clip: vec4f,
@@ -31,6 +32,35 @@ struct Bulged {
 const NORMAL_NONE = 0.0;
 const NORMAL_UNLIT = 1.0 / 3.0;
 const NORMAL_LIT = 1.0;
+const STEEPEST = 5.0;
+
+fn is_generated(id: u32) -> bool {
+    return (id & (LOOSE | GENERATED)) == GENERATED;
+}
+
+fn drawn_dot(id: u32) -> Dot {
+    if !is_generated(id) {
+        return fetch(id);
+    }
+    let source = generated[id & ~GENERATED];
+    var found: Dot;
+    found.position = source.position;
+    found.radius = source.radius;
+    found.pixels = source.radius * pixels_per_unit(source.position);
+    found.surface = source.surface;
+    found.has_normal = true;
+    found.normal = unpack_fine_normal(source.normal);
+    found.axes = mat3x3f(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0));
+    found.kept = true;
+    return found;
+}
+
+fn past_place(id: u32) -> vec3f {
+    if is_generated(id) {
+        return generated[id & ~GENERATED].velocity;
+    }
+    return past_position(id);
+}
 
 // Rayon du disque de même surface que la police, en rayons du point.
 fn extent(flags: u32) -> f32 {
@@ -47,7 +77,7 @@ fn emit(id: u32, found: Dot, spot: vec2f, offset: vec3f, normal: vec4f) -> Splat
     out.clip = view.clip * place;
     out.spot = spot;
     out.now = squash(view.steady * place);
-    out.past = squash(view.past * vec4f(past_position(id) + offset, 1.0));
+    out.past = squash(view.past * vec4f(past_place(id) + offset, 1.0));
     out.normal = normal;
     out.id = id;
     out.pixels = found.pixels;
@@ -61,7 +91,31 @@ struct Corner {
     normal: vec4f,
 }
 
-fn quad_corner(found: Dot, corner: u32) -> Corner {
+// Normale de la surface avant que le relief ne penche le point.
+fn flat_normal(id: u32) -> vec3f {
+    if is_generated(id) {
+        return unpack_fine_normal(generated[id & ~GENERATED].flat_normal);
+    }
+    let batch = batches[id / BATCH_DOTS];
+    let draw = draws[batch.draw];
+    let origin = read_origin(nodes[draw.node], batch.first + id % BATCH_DOTS);
+    return normalize(turn(instances[draw.instance].now, origin.normal));
+}
+
+// Des points semés régulièrement s'écartent sur une pente : chacun s'étire dans le sens de la
+// pente, juste assez pour rejoindre ses voisins.
+fn stretching(normal: vec3f, flat_: vec3f) -> f32 {
+    return clamp(0.7 / max(abs(dot(normal, flat_)), 0.01), 1.0, STEEPEST);
+}
+
+fn stretch(offset: vec3f, normal: vec3f, flat_: vec3f) -> vec3f {
+    let most = stretching(normal, flat_);
+    let uphill = flat_ - normal * dot(flat_, normal);
+    let along = uphill / max(length(uphill), 1.0e-4);
+    return offset + along * dot(offset, along) * (most - 1.0);
+}
+
+fn quad_corner(id: u32, found: Dot, corner: u32) -> Corner {
     let flags = surfaces[found.surface].flags;
     let spot = vec2f(vec2u(corner & 1u, corner >> 1u)) * 2.0 - 1.0;
     let direction = sight(found.position);
@@ -88,7 +142,11 @@ fn quad_corner(found: Dot, corner: u32) -> Corner {
         along = cross(up, across);
     }
     let radius = found.radius * select(1.0, extent(flags), (flags & CUBE) != 0u);
-    return Corner((across * spot.x + along * spot.y) * radius, spot, normal);
+    var offset = (across * spot.x + along * spot.y) * radius;
+    if surfaces[found.surface].relief > 0.0 && found.has_normal && (id & LOOSE) == 0u {
+        offset = stretch(offset, normal.xyz, flat_normal(id));
+    }
+    return Corner(offset, spot, normal);
 }
 
 fn cube_corner(found: Dot, corner: u32) -> Corner {
@@ -109,8 +167,8 @@ fn cube_corner(found: Dot, corner: u32) -> Corner {
 @vertex
 fn quad(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
     let id = list[index];
-    let found = fetch(id);
-    let place = quad_corner(found, corner);
+    let found = drawn_dot(id);
+    let place = quad_corner(id, found, corner);
     return emit(id, found, place.spot, place.offset, place.normal);
 }
 
@@ -164,15 +222,26 @@ fn fill_buffers(in: Splat) -> Buffers {
     var out: Buffers;
     // L'opacité retient si la surface est fermée, ce qui autorise à combler ses trous.
     let closed = (surface.flags & (SOLID | SOFT)) == SOLID && surface.alpha >= 1.0;
-    out.albedo = vec4f(dot_color(id), select(0.5, 1.0, closed));
-    out.normal = vec4f(in.normal.xyz * 0.5 + 0.5, in.normal.w);
+    var color: vec3f;
     out.surface = vec4f(surface.light.xy, encode_emission(surface.light.z), surface.light.w);
+    if is_generated(id) {
+        let source = generated[id & ~GENERATED];
+        color = from_srgb(unpack4x8unorm(source.color).rgb);
+        out.surface = unpack4x8unorm(source.light);
+    } else {
+        color = dot_color(id);
+    }
+    out.albedo = vec4f(color, select(0.5, 1.0, closed));
+    out.normal = vec4f(in.normal.xyz * 0.5 + 0.5, in.normal.w);
     out.velocity = velocity(in.now, in.past);
     out.exact = in.clip.z;
     return out;
 }
 
 fn surface_of(id: u32) -> u32 {
+    if is_generated(id) {
+        return generated[id & ~GENERATED].surface;
+    }
     if (id & LOOSE) != 0u {
         return loose[id & ~LOOSE].surface;
     }
@@ -236,8 +305,16 @@ fn shadow_corner(id: u32, found: Dot, place: Corner) -> Shade {
 @vertex
 fn quad_shadow(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Shade {
     let id = list[index];
-    let found = fetch(id);
-    return shadow_corner(id, found, quad_corner(found, corner));
+    var found = fetch(id);
+    let place = quad_corner(id, found, corner);
+    if surfaces[found.surface].relief > 0.0 && found.has_normal && (id & LOOSE) == 0u {
+        // Un point penché dépasse de la surface : enfoncé, il ne fait pas d'ombre à ses voisins.
+        let flat_ = flat_normal(id);
+        let lean = dot(found.normal, flat_);
+        let rise = stretching(found.normal, flat_) * sqrt(max(1.0 - lean * lean, 0.0));
+        found.position -= flat_ * found.radius * rise;
+    }
+    return shadow_corner(id, found, place);
 }
 
 @vertex

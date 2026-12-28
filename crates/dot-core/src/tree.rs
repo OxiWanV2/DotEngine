@@ -10,8 +10,13 @@ use crate::spacing::{SpacingField, extent};
 
 /// Un sous-arbre plus petit est replié dans son parent.
 const MERGE_BELOW: usize = 1024;
-/// Au-delà, la quantification sur 12 bits d'une racine deviendrait visible.
+/// Taille d'une racine, en écarts entre points ou en tailles de point. Au-delà, sa quantification
+/// sur 12 bits deviendrait visible.
 const ROOT_CELLS: f32 = 1024.0;
+/// Points par racine, en moyenne, dans un modèle éparpillé. Il perd de la précision au-delà de
+/// `MANY_ROOTS` racines, qui coûteraient trop cher à parcourir.
+const ROOT_DOTS: usize = 64;
+const MANY_ROOTS: usize = 256;
 
 struct Branch {
     level: u32,
@@ -52,8 +57,11 @@ fn build_group(dots: &[Dot], indices: &[u32], cell: Option<(Vec3, f32)>) -> Vec<
     let field = SpacingField::new(&points);
     let (min, max) = extent(&points);
     let side = (max - min).max_element();
+    let mut sizes: Vec<f32> = indices.iter().map(|&index| dots[index as usize].size).collect();
+    let middle = sizes.len() / 2;
+    let dot_size = *sizes.select_nth_unstable_by(middle, f32::total_cmp).1;
 
-    let (origin, size) = match cell {
+    let (origin, mut size) = match cell {
         // Une racine alignée sur la grille garde des positions exactes après quantification.
         Some((origin, cell)) => {
             let cells = ((side / cell).ceil() + 2.0).clamp(1.0, ROOT_CELLS) as u32;
@@ -61,16 +69,23 @@ fn build_group(dots: &[Dot], indices: &[u32], cell: Option<(Vec3, f32)>) -> Vec<
             (origin + ((min - origin) / cell).floor() * cell, size)
         }
         None => {
-            let largest = dots[indices[0] as usize].size;
-            let whole = (side * 1.001).max(largest * 0.5).max(1.0e-5);
-            (min, whole.min(field.typical() * ROOT_CELLS).max(1.0e-5))
+            let whole = (side * 1.001).max(dot_size * 0.5);
+            let precise = field.typical().min(dot_size) * ROOT_CELLS;
+            (min, whole.min(precise).max(1.0e-5))
         }
     };
 
     let mut cells: HashMap<IVec3, Vec<u32>> = HashMap::new();
-    for (local, point) in points.iter().enumerate() {
-        let key = ((point - origin) / size).floor().as_ivec3();
-        cells.entry(key).or_default().push(local as u32);
+    loop {
+        for (local, point) in points.iter().enumerate() {
+            let key = ((point - origin) / size).floor().as_ivec3();
+            cells.entry(key).or_default().push(local as u32);
+        }
+        if cells.len() <= (points.len() / ROOT_DOTS).max(MANY_ROOTS) {
+            break;
+        }
+        cells.clear();
+        size *= 2.0;
     }
     let mut cells: Vec<(IVec3, Vec<u32>)> = cells.into_iter().collect();
     cells.sort_unstable_by_key(|(key, _)| key.to_array());

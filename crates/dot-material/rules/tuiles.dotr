@@ -1,0 +1,10 @@
+// Tuiles rondes en rangs décalés.
+let row = floor(p.y * 5)
+let u = mix(p.x, p.z, step(0.5, abs(n.x))) * 4 + 0.5 * mod(row, 2)
+let v = fract(p.y * 5)
+let bump = sqrt(1 - pow(abs(fract(u) - 0.5) * 2, 2))
+let tone = patches(vec(floor(u), row, 0) + 0.5)
+
+color = ramp(tone, #7a3a26, #9a4f33, #b56a45) * (0.6 + 0.4 * bump) * (0.85 + 0.3 * noise(p * 14, 3))
+height = 0.05 * bump + 0.05 * (1 - v)
+roughness = 0.85

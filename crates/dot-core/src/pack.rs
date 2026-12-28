@@ -2,6 +2,8 @@ use bytemuck::{Pod, Zeroable};
 use dot_format::{Dot, LOD_STEPS, Node, decode_normal};
 use glam::Vec3;
 
+use crate::rng::hash;
+
 pub const PACKED_BYTES: usize = 12;
 const POSITION_STEPS: f32 = 4096.0;
 const SIZE_STEPS: f32 = 12.0;
@@ -106,13 +108,50 @@ pub fn pack_node(node: &Node, dots: &[Dot], surfaces: &mut SurfaceTable) -> Vec<
     packed
 }
 
-/// Échelle logarithmique : douze pas par octave, de 10⁻⁴ à 240 unités.
+/// Échelle logarithmique : douze pas par octave, de 10⁻⁴ à 240 unités. Zéro désigne un point
+/// masqué.
 pub fn pack_size(size: f32) -> u8 {
-    (size.log2() * SIZE_STEPS + SIZE_ORIGIN).round().clamp(0.0, 255.0) as u8
+    if size <= 0.0 {
+        return 0;
+    }
+    (size.log2() * SIZE_STEPS + SIZE_ORIGIN).round().clamp(1.0, 255.0) as u8
 }
 
 pub fn unpack_size(packed: u8) -> f32 {
-    ((f32::from(packed) - SIZE_ORIGIN) / SIZE_STEPS).exp2()
+    if packed == 0 { 0.0 } else { ((f32::from(packed) - SIZE_ORIGIN) / SIZE_STEPS).exp2() }
+}
+
+/// Ce que la règle de sa matière a fait d'un point.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Origin {
+    /// Déplacement, rapporté au plus grand que la règle puisse produire.
+    pub height: f32,
+    pub curvature: f32,
+    /// Diamètre de la surface que ses détails doivent couvrir, nul s'il n'en montre pas.
+    pub size: f32,
+}
+
+/// État d'un point avant sa règle, pour la rejouer de près.
+///
+/// | Mot | Bits |
+/// | --- | --- |
+/// | 0 | hauteur sur 11, courbure sur 5, normale sur 16 |
+/// | 1 | rouge, vert, bleu, taille à couvrir |
+pub fn pack_origin(dot: &Dot, origin: Origin) -> [u32; 2] {
+    let level = |value: f32, half: f32| (value.clamp(-1.0, 1.0) * half + half).round() as u32;
+    let [red, green, blue, _] = dot.color.map(u32::from);
+    [
+        level(origin.height, 1023.0)
+            | level(origin.curvature, 15.0) << 11
+            | u32::from(pack_normal(dot.normal())) << 16,
+        red | green << 8 | blue << 16 | u32::from(pack_size(origin.size)) << 24,
+    ]
+}
+
+/// Tirage propre à un point, que les shaders savent refaire.
+pub fn dot_seed(node: &Node, index: u32) -> u32 {
+    let place = node.min.iter().fold(0, |seed, low| hash(seed ^ low.to_bits()));
+    hash(place ^ index)
 }
 
 pub const PACKED_NO_NORMAL: u16 = 0xffff;

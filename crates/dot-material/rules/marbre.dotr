@@ -1,0 +1,9 @@
+// Marbre blanc veiné, poli.
+let flow = warp(p * 1.1, 0.7)
+let vein = ridges(flow, 4)
+let cloud = noise(p * 1.7 + 4, 4)
+
+color = mix(#d9d6d0, #f4f2ee, cloud)
+color = mix(color, #6d6a70, smoothstep(0.78, 0.97, vein) * 0.75)
+roughness = 0.12
+translucency = 0.1

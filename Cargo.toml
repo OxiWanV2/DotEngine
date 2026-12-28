@@ -15,6 +15,7 @@ categories = ["game-engines", "graphics", "rendering"]
 [workspace.dependencies]
 dot-core = { path = "crates/dot-core", version = "0.1.0-ea.1" }
 dot-format = { path = "crates/dot-format", version = "0.1.0-ea.1" }
+dot-material = { path = "crates/dot-material", version = "0.1.0-ea.1" }
 
 bytemuck = { version = "1.25", features = ["derive"] }
 crc32fast = "1.5"

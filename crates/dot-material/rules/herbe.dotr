@@ -1,0 +1,16 @@
+// Sol herbeux vu de loin : touffes, terre visible par endroits.
+let tuft = noise(p * 7, 3)
+let patch = noise(p * 0.45, 3)
+let blade = noise(vec(p.x * 38, p.y * 6, p.z * 38), 2)
+
+color = ramp(0.55 * tuft + 0.45 * blade, #2f4a1c, #4c6f27, #6f9238, #93ad4e)
+color = mix(color, #8d9a4a, 0.55 * smoothstep(0.55, 0.8, patch))
+height = 0.045 * tuft + 0.03 * blade
+roughness = 0.95
+translucency = 0.35
+
+layer smoothstep(0.28, 0.18, patch) {
+    color = ramp(noise(p * 9, 3), #4d3b28, #7a6243)
+    height = 0.012 * tuft
+    translucency = 0
+}

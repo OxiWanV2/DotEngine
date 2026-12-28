@@ -1,0 +1,16 @@
+// Pavés irréguliers, usés au centre, terre dans les joints.
+let q = vec(p.x, 0, p.z) * 3
+let edge = edges(warp(q, 0.12))
+let tone = patches(warp(q, 0.12))
+let wear = noise(p * 12, 3)
+let dome = smoothstep(0.03, 0.35, edge)
+
+color = ramp(tone, #5c5a57, #77736d, #8f897f, #6a645c) * (0.8 + 0.4 * wear)
+height = 0.06 * dome + 0.008 * wear
+roughness = mix(0.9, 0.6, dome)
+
+layer smoothstep(0.08, 0.03, edge) {
+    color = ramp(wear, #33281c, #594733)
+    height = 0
+    roughness = 1
+}

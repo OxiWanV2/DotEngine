@@ -1,0 +1,9 @@
+// Glace vive, bulles et fractures blanches.
+let deep = noise(p * 0.9, 4)
+let crack = ridges(warp(p * 1.3, 0.4), 3)
+
+color = ramp(deep, #5d93b5, #93c3da, #cfe8f1)
+color = mix(color, #f3fbff, smoothstep(0.86, 0.98, crack))
+height = 0.015 * noise(p * 4, 3)
+roughness = 0.06 + 0.35 * smoothstep(0.8, 0.98, crack)
+translucency = 0.55

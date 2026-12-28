@@ -14,6 +14,7 @@ categories.workspace = true
 bytemuck.workspace = true
 dot-core.workspace = true
 dot-format.workspace = true
+dot-material.workspace = true
 glam.workspace = true
 log.workspace = true
 png.workspace = true

@@ -1,13 +1,18 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use dot_core::pack::{PACKED_BYTES, SurfaceTable, pack_node};
+use dot_core::pack::{PACKED_BYTES, PackedDot, SurfaceTable, pack_node, pack_origin};
 use dot_core::pose::{pose_matrices, rest_joints};
-use dot_format::{FIRST_CUSTOM_SHAPE, Facing, LOD_STEPS, Material, Model, Motion, Shape};
+use dot_format::{
+    Dot, FIRST_CUSTOM_SHAPE, Facing, LOD_STEPS, Material, Model, Motion, Node, Shape,
+};
+use dot_material::Baked;
 use glam::{Affine3A, Vec3, Vec3A};
 
 use crate::gpu::{Gpu, Result};
 use crate::heap::{GpuHeap, Span};
+use crate::rules::{RulePlace, Rules};
 use crate::scene::ModelId;
 use crate::shapes::ShapeAtlas;
 
@@ -19,6 +24,8 @@ const SOLID: u32 = 1 << 20;
 const CUBE: u32 = 1 << 21;
 const SOFT: u32 = 1 << 22;
 const ROUND: u32 = 1 << 23;
+const WHOLE: u32 = 1 << 24;
+const PACKED_WORDS: u32 = PACKED_BYTES as u32 / 4;
 /// Rayon du disque de même surface que la silhouette moyenne d'un cube.
 const CUBE_EXTENT: f32 = 1.38;
 
@@ -41,6 +48,10 @@ pub(crate) struct GpuSurface {
     alpha: f32,
     size: f32,
     flags: u32,
+    rule: u32,
+    rule_size: u32,
+    relief: f32,
+    rule_index: u32,
 }
 
 /// Version d'un nœud destinée au parcours sur le processeur.
@@ -72,6 +83,7 @@ pub(crate) struct ModelEntry {
     dots: Span,
     node_span: Span,
     surface_span: Span,
+    rules: Vec<u32>,
     layers: Vec<u32>,
 }
 
@@ -82,6 +94,7 @@ pub(crate) struct Library {
     pub nodes: GpuHeap,
     pub surfaces: GpuHeap,
     pub shapes: ShapeAtlas,
+    pub rules: Rules,
     entries: Vec<(u32, Option<ModelEntry>)>,
 }
 
@@ -92,6 +105,7 @@ impl Library {
             nodes: GpuHeap::new(gpu, "nœuds", size_of::<GpuNode>() as u32, 1 << 12),
             surfaces: GpuHeap::new(gpu, "surfaces", size_of::<GpuSurface>() as u32, 1 << 10),
             shapes: ShapeAtlas::new(gpu),
+            rules: Rules::new(gpu),
             entries: Vec::new(),
         }
     }
@@ -110,12 +124,12 @@ impl Library {
     }
 
     pub fn add(&mut self, gpu: &Gpu, model: &Model) -> Result<ModelId> {
+        let mut model = Cow::Borrowed(model);
         if model.tree.is_none() {
-            let mut sorted = model.clone();
-            dot_core::build_tree(&mut sorted);
-            return self.add(gpu, &sorted);
+            dot_core::build_tree(model.to_mut());
         }
-        let entry = self.upload(gpu, model)?;
+        let baked = dot_material::bake(&model)?;
+        let entry = self.upload(gpu, &model, baked.as_ref())?;
         let free = self.entries.iter().position(|(_, entry)| entry.is_none());
         let index = free.unwrap_or_else(|| {
             self.entries.push((0, None));
@@ -136,21 +150,33 @@ impl Library {
             self.points.release(entry.dots);
             self.nodes.release(entry.node_span);
             self.surfaces.release(entry.surface_span);
+            entry.rules.into_iter().for_each(|rule| self.rules.release(rule));
             entry.layers.into_iter().for_each(|layer| self.shapes.release(layer));
         }
     }
 
-    fn upload(&mut self, gpu: &Gpu, model: &Model) -> Result<ModelEntry> {
+    /// `source` est le modèle tel que l'auteur l'a fait, `baked` le même après ses règles.
+    fn upload(&mut self, gpu: &Gpu, source: &Model, baked: Option<&Baked>) -> Result<ModelEntry> {
+        let model = baked.map_or(source, |baked| &baked.model);
         let empty = Default::default();
         let tree = model.tree.as_ref().unwrap_or(&empty);
-        let dots = self.points.reserve(gpu, model.dots.len() as u32)?;
+        let room = |node: &Node| node.count + baked.map_or(0, |_| origin_room(node.count));
+        let dots = self.points.reserve(gpu, tree.nodes.iter().map(room).sum())?;
         let node_span = self.nodes.reserve(gpu, tree.nodes.len() as u32)?;
 
         let mut table = SurfaceTable::default();
         let mut packed = Vec::with_capacity(1 << 16);
+        let mut firsts = Vec::with_capacity(tree.nodes.len());
         let mut written = dots.first;
-        for node in &tree.nodes {
-            packed.extend(pack_node(node, &model.dots[node.dots()], &mut table));
+        for (index, node) in tree.nodes.iter().enumerate() {
+            firsts.push(written + packed.len() as u32 + room(node) - node.count);
+            match baked {
+                Some(baked) => {
+                    let is_root = index < tree.roots as usize;
+                    packed.extend(pack_ruled(node, is_root, &source.dots, baked, &mut table));
+                }
+                None => packed.extend(pack_node(node, &model.dots[node.dots()], &mut table)),
+            }
             if packed.len() >= 1 << 20 {
                 self.points.write(gpu, written, &packed);
                 written += packed.len() as u32;
@@ -164,13 +190,21 @@ impl Library {
         if layers.len() < model.shapes.len() {
             log::warn!("trop de polices chargées : certaines seront remplacées par des ronds");
         }
+        let rules = baked.map_or(&[][..], |baked| &baked.rules);
+        let places: Vec<RulePlace> =
+            rules.iter().map(|rule| self.rules.add(gpu, rule)).collect::<Result<_>>()?;
+        let place_of = |material: u8| {
+            let rule = baked.and_then(|baked| *baked.rule_of.get(usize::from(material))?);
+            rule.map_or_else(RulePlace::default, |rule| places[usize::from(rule)])
+        };
         let cell = model.grid.map(|grid| grid.cell);
         let surfaces: Vec<GpuSurface> = table
             .keys()
             .iter()
             .map(|key| {
                 let material = &model.materials[usize::from(key.material)];
-                self.describe(material, key.shape, key.opacity(), &layers, cell)
+                let place = place_of(key.material);
+                self.describe(material, key.shape, key.opacity(), &layers, cell, place)
             })
             .collect();
         let surface_span = self.surfaces.reserve(gpu, surfaces.len() as u32)?;
@@ -179,10 +213,11 @@ impl Library {
         let nodes: Vec<GpuNode> = tree
             .nodes
             .iter()
-            .map(|node| GpuNode {
+            .zip(&firsts)
+            .map(|(node, first)| GpuNode {
                 low: node.min.into(),
                 size: node.size,
-                first: dots.first + node.first,
+                first: *first,
                 spacing: node.spacing,
                 lod_step: node.lod_step,
                 finest: node.finest,
@@ -191,7 +226,7 @@ impl Library {
         self.nodes.write(gpu, node_span.first, &nodes);
 
         Ok(ModelEntry {
-            nodes: describe_nodes(model),
+            nodes: describe_nodes(source, baked),
             first_node: node_span.first,
             groups: visible_roots(model),
             rest: pose_matrices(&model.groups, &rest_joints(&model.groups)),
@@ -200,6 +235,7 @@ impl Library {
             dots,
             node_span,
             surface_span,
+            rules: places.iter().map(|place| place.index).collect(),
             layers,
         })
     }
@@ -211,6 +247,7 @@ impl Library {
         opacity: f32,
         layers: &[u32],
         cell: Option<f32>,
+        rule: RulePlace,
     ) -> GpuSurface {
         let known = Shape::from_id(shape);
         let layer = match shape.checked_sub(FIRST_CUSTOM_SHAPE) {
@@ -229,6 +266,7 @@ impl Library {
             | flag(material.solid, SOLID)
             | flag(known == Some(Shape::Cube), CUBE)
             | flag(known == Some(Shape::Soft), SOFT)
+            | flag(rule.draws_dots, WHOLE)
             | flag(known == Some(Shape::Round) || (known.is_none() && layer == 0), ROUND);
         GpuSurface {
             light: [
@@ -242,13 +280,68 @@ impl Library {
             // Les cubes d'une grille doivent se toucher exactement.
             size: if known == Some(Shape::Cube) { cell.unwrap_or(0.0) } else { 0.0 },
             flags,
+            rule: rule.first,
+            rule_size: rule.size,
+            relief: rule.relief,
+            rule_index: rule.index,
         }
     }
 }
 
-fn describe_nodes(model: &Model) -> Vec<NodeInfo> {
+/// Place des états d'origine d'un nœud, comptée en points.
+fn origin_room(count: u32) -> u32 {
+    (count * 2).div_ceil(PACKED_WORDS)
+}
+
+/// Empaquette un nœud dont des matières ont une règle. L'état d'origine des points précède les
+/// points eux-mêmes, du dernier au premier : le début du nœud suffit à le retrouver.
+fn pack_ruled(
+    node: &Node,
+    is_root: bool,
+    source: &[Dot],
+    baked: &Baked,
+    table: &mut SurfaceTable,
+) -> Vec<PackedDot> {
+    let mut order: Vec<usize> = node.dots().collect();
+    let shown = order.iter().position(|&index| baked.model.dots[index].color[3] > 0);
+    if let Some(shown) = shown.filter(|_| is_root) {
+        // Le premier point représente à lui seul un objet lointain.
+        order.swap(0, shown);
+    }
+
+    let mut words = vec![0; (origin_room(node.count) * PACKED_WORDS) as usize];
+    for (slot, &index) in words.rchunks_exact_mut(2).zip(&order) {
+        slot.copy_from_slice(&pack_origin(&source[index], baked.origins[index]));
+    }
+    let mut packed: Vec<PackedDot> =
+        words.as_chunks().0.iter().map(|words| PackedDot(*words)).collect();
+    let dots: Vec<Dot> = order
+        .iter()
+        .map(|&index| {
+            let mut dot = baked.model.dots[index];
+            if dot.color[3] == 0 {
+                // Masqué par sa règle : ses détails gardent son opacité d'origine.
+                dot.color[3] = source[index].color[3];
+                dot.size = 0.0;
+            }
+            dot
+        })
+        .collect();
+    packed.extend(pack_node(node, &dots, table));
+    packed
+}
+
+fn describe_nodes(source: &Model, baked: Option<&Baked>) -> Vec<NodeInfo> {
+    let model = baked.map_or(source, |baked| &baked.model);
     let Some(tree) = &model.tree else {
         return Vec::new();
+    };
+    // De près, les détails d'un point débordent de son disque d'origine.
+    let relief = baked.iter().flat_map(|baked| &baked.rules).map(|rule| rule.relief);
+    let relief = relief.fold(0.0, f32::max);
+    let reach = |index: usize| match baked {
+        Some(baked) => source.dots[index].size.max(baked.model.dots[index].size) + relief,
+        None => source.dots[index].size * 0.5,
     };
     let mut nodes: Vec<NodeInfo> = tree
         .nodes
@@ -256,11 +349,10 @@ fn describe_nodes(model: &Model) -> Vec<NodeInfo> {
         .enumerate()
         .map(|(index, node)| {
             let half = node.size * 0.5;
-            let largest = model.dots[node.dots()].iter().map(|dot| dot.size).fold(0.0, f32::max);
             NodeInfo {
                 centre: Vec3A::from(node.min) + half,
                 half,
-                pad: largest * 0.5,
+                pad: node.dots().map(reach).fold(0.0, f32::max),
                 spacing: node.spacing,
                 lod_step: node.lod_step,
                 next_spacing: tree.nodes[node.children()].first().map_or(0.0, |c| c.spacing),

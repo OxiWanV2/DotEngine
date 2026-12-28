@@ -206,12 +206,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dot-material"
+version = "0.1.0-ea.1"
+dependencies = [
+ "bytemuck",
+ "dot-core",
+ "dot-format",
+ "glam",
+ "rayon",
+ "thiserror",
+]
+
+[[package]]
 name = "dot-render"
 version = "0.1.0-ea.1"
 dependencies = [
  "bytemuck",
  "dot-core",
  "dot-format",
+ "dot-material",
  "glam",
  "log",
  "png",

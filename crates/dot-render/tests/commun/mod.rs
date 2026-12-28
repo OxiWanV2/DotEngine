@@ -1,20 +1,37 @@
 #![allow(dead_code)]
 
+use std::sync::LazyLock;
+
 use dot_format::{Dot, Model};
 use dot_render::{Canvas, Gpu, Image, Renderer, Scene, Settings, Smoothing};
 
 pub const WIDTH: u32 = 320;
 pub const HEIGHT: u32 = 240;
 
-/// Les tests d'image sont ignorés sur une machine sans aucun pilote graphique.
+/// Partagé par tous les tests : le pilote de NVIDIA se bloque parfois quand un fil ferme son GPU
+/// pendant qu'un autre se termine.
+static GPU: LazyLock<Option<Gpu>> = LazyLock::new(|| {
+    Gpu::headless().inspect_err(|error| eprintln!("tests ignorés : {error}")).ok()
+});
+
+/// Rien sur une machine sans aucun pilote graphique, où les tests d'image sont ignorés.
 pub fn open() -> Option<Gpu> {
-    Gpu::headless().inspect_err(|error| eprintln!("test ignoré : {error}")).ok()
+    GPU.clone()
+}
+
+/// Réglages sobres : plusieurs tests se partagent la mémoire du GPU.
+pub fn settings() -> Settings {
+    Settings {
+        max_visible: 1 << 20,
+        max_detail: 1 << 18,
+        shadow_size: 1024,
+        smoothing: Smoothing::Off,
+        ..Settings::default()
+    }
 }
 
 pub fn renderer(gpu: &Gpu) -> Renderer {
-    let settings =
-        Settings { max_visible: 1 << 20, smoothing: Smoothing::Off, ..Settings::default() };
-    Renderer::new(gpu, Canvas::FORMAT, settings)
+    Renderer::new(gpu, Canvas::FORMAT, settings())
 }
 
 pub fn shoot(renderer: &mut Renderer, scene: &Scene, frames: u32) -> Image {

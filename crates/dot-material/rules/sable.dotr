@@ -1,0 +1,10 @@
+// Dunes ridées par le vent.
+let drift = noise(p * 0.5, 3)
+let along = p.x * 9 + p.z * 3 + 5 * noise(p * 0.8, 2)
+let ripple = 0.5 + 0.5 * sin(along * 2)
+let grain = noise(p * 60)
+
+color = ramp(0.6 * drift + 0.25 * ripple + 0.15 * grain, #b58f5a, #d2b07a, #e6cb98)
+color = color * (0.94 + 0.12 * random)
+height = 0.02 * ripple + 0.12 * drift
+roughness = 0.9

@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use crate::gpu::Gpu;
 
 const SPANS: u32 = 48;
-const BYTES: u64 = SPANS as u64 * 16;
+const TIMES: u64 = SPANS as u64 * 16;
+pub(crate) const COUNTERS: u64 = 48;
 const FREE: u8 = 0;
 const WAITING: u8 = 1;
 const READY: u8 = 2;
@@ -14,6 +15,15 @@ struct Readback {
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
     names: Vec<&'static str>,
+    frame: u64,
+}
+
+/// Points comptés par le GPU sur une image récente.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Tally {
+    pub drawn: u32,
+    pub detail: u32,
+    pub missing: u32,
 }
 
 /// Mesure la durée de chaque passe sur le GPU, sans jamais bloquer l'image en cours.
@@ -24,7 +34,11 @@ pub(crate) struct Profiler {
     period: f32,
     names: Vec<&'static str>,
     ring: Vec<Readback>,
+    frame: u64,
+    /// Image dont viennent les mesures ci-dessous.
+    measured: u64,
     latest: Vec<(&'static str, f32)>,
+    tally: Tally,
 }
 
 impl Profiler {
@@ -37,27 +51,37 @@ impl Profiler {
                 count: SPANS * 2,
             })
         });
-        let buffer = |usage| {
+        let buffer = |size, usage| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("chronomètre"),
-                size: BYTES,
+                size,
                 usage,
                 mapped_at_creation: false,
             })
         };
         Self {
             queries,
-            resolved: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            resolved: buffer(
+                TIMES,
+                wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            ),
             period: gpu.queue.get_timestamp_period(),
             names: Vec::new(),
             ring: (0..4)
                 .map(|_| Readback {
-                    buffer: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+                    buffer: buffer(
+                        TIMES + COUNTERS,
+                        wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    ),
                     state: Arc::new(AtomicU8::new(FREE)),
                     names: Vec::new(),
+                    frame: 0,
                 })
                 .collect(),
+            frame: 0,
+            measured: 0,
             latest: Vec::new(),
+            tally: Tally::default(),
         }
     }
 
@@ -86,16 +110,22 @@ impl Profiler {
 
     /// Clôt les mesures de l'image. La valeur rendue est à passer à `collect` une fois les
     /// commandes envoyées.
-    fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<usize> {
+    fn resolve(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        counters: &wgpu::Buffer,
+    ) -> Option<usize> {
         let names = std::mem::take(&mut self.names);
-        let queries = self.queries.as_ref()?;
+        self.frame += 1;
         let slot = self.ring.iter().position(|r| r.state.load(Ordering::Acquire) == FREE)?;
-        if names.is_empty() {
-            return None;
+        let target = &mut self.ring[slot];
+        if let Some(queries) = self.queries.as_ref().filter(|_| !names.is_empty()) {
+            encoder.resolve_query_set(queries, 0..names.len() as u32 * 2, &self.resolved, 0);
+            encoder.copy_buffer_to_buffer(&self.resolved, 0, &target.buffer, 0, TIMES);
         }
-        encoder.resolve_query_set(queries, 0..names.len() as u32 * 2, &self.resolved, 0);
-        encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.ring[slot].buffer, 0, BYTES);
-        self.ring[slot].names = names;
+        encoder.copy_buffer_to_buffer(counters, 0, &target.buffer, TIMES, COUNTERS);
+        target.names = names;
+        target.frame = self.frame;
         Some(slot)
     }
 
@@ -107,12 +137,26 @@ impl Profiler {
                 state.store(if result.is_ok() { READY } else { FREE }, Ordering::Release);
             });
         }
+        self.gather();
+    }
+
+    /// Lit les mesures que le GPU a fini d'écrire.
+    pub fn gather(&mut self) {
         for readback in &mut self.ring {
             if readback.state.load(Ordering::Acquire) != READY {
                 continue;
             }
-            if let Ok(bytes) = readback.buffer.get_mapped_range(..) {
-                let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&bytes);
+            let is_newer = readback.frame > self.measured;
+            if is_newer && let Ok(bytes) = readback.buffer.get_mapped_range(..) {
+                self.measured = readback.frame;
+                let (times, counters) = bytes.split_at(TIMES as usize);
+                let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(times);
+                let counters: Vec<u32> = bytemuck::pod_collect_to_vec(counters);
+                self.tally = Tally {
+                    drawn: counters[1] + counters[2],
+                    detail: counters[3],
+                    missing: counters[5],
+                };
                 self.latest.clear();
                 for (name, [start, end]) in readback.names.iter().zip(ticks.as_chunks::<2>().0) {
                     let time = end.saturating_sub(*start) as f32 * self.period * 1.0e-6;
@@ -125,6 +169,10 @@ impl Profiler {
             readback.buffer.unmap();
             readback.state.store(FREE, Ordering::Release);
         }
+    }
+
+    pub fn tally(&self) -> Tally {
+        self.tally
     }
 
     /// Durée en millisecondes de chaque passe d'une image récente.
@@ -168,8 +216,8 @@ impl<'a> Recorder<'a> {
         })
     }
 
-    pub fn submit(mut self) {
-        let slot = self.profiler.resolve(&mut self.encoder);
+    pub fn submit(mut self, counters: &wgpu::Buffer) {
+        let slot = self.profiler.resolve(&mut self.encoder, counters);
         self.gpu.queue.submit([self.encoder.finish()]);
         self.profiler.collect(slot);
     }
