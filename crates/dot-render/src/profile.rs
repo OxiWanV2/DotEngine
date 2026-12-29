@@ -25,6 +25,8 @@ pub(crate) struct Tally {
     pub computed: u32,
     pub detail: u32,
     pub missing: u32,
+    /// Plus longue des deux listes de points à dessiner, même au-delà de leur capacité.
+    pub listed: u32,
 }
 
 /// Mesure la durée de chaque passe sur le GPU, sans jamais bloquer l'image en cours.
@@ -158,6 +160,7 @@ impl Profiler {
                     computed: counters[9],
                     detail: counters[3],
                     missing: counters[5],
+                    listed: counters[1].max(counters[2]),
                 };
                 self.latest.clear();
                 for (name, [start, end]) in readback.names.iter().zip(ticks.as_chunks::<2>().0) {
@@ -171,6 +174,11 @@ impl Profiler {
             readback.buffer.unmap();
             readback.state.store(FREE, Ordering::Release);
         }
+    }
+
+    /// Numéros de l'image mesurée et de la dernière envoyée.
+    pub fn frames(&self) -> (u64, u64) {
+        (self.measured, self.frame)
     }
 
     pub fn tally(&self) -> Tally {

@@ -8,7 +8,7 @@ use dot_format::{Dot, Facing, Material, Model, Motion, Shape};
 use dot_render::{Camera, Canvas, Image, Instance, Renderer, Scene, Settings, Wind};
 use glam::{DVec3, IVec3, Vec2};
 
-use commun::{GREEN, open, settings, shoot};
+use commun::{GREEN, is_green, open, renderer, settings, share, shoot, unlit};
 
 fn ball(material: Material, shape: Shape, alpha: u8) -> Model {
     let [r, g, b, _] = GREEN;
@@ -105,4 +105,38 @@ fn les_petits_points_traces_par_calcul_donnent_la_meme_image() {
     }
     let is_able = gpu.device.features().contains(wgpu::Features::SHADER_INT64_ATOMIC_MIN_MAX);
     assert_eq!(most > 0.99, is_able, "part tracée par calcul : {most}");
+}
+
+#[test]
+fn les_points_s_ecartent_pour_tenir_le_budget() {
+    let Some(gpu) = open() else { return };
+    if !gpu.device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        return;
+    }
+    let mut renderer = renderer(&gpu);
+    let ball = unlit(ball(Material::new("mat"), Shape::Round, 255).dots);
+    let model = renderer.add_model(&ball).unwrap();
+    let scene = Scene {
+        camera: Camera::looking_at(DVec3::Z * 3.0, DVec3::ZERO),
+        instances: vec![Instance::new(model, Transform::IDENTITY)],
+        ..Scene::default()
+    };
+    // Chaque image est attendue : sur une carte occupée, les mesures se feraient trop rares.
+    let mut state = |budget: f32| {
+        renderer.settings.gpu_budget = budget;
+        let mut image = shoot(&mut renderer, &scene, 1);
+        for _ in 0..200 {
+            renderer.measure();
+            image = shoot(&mut renderer, &scene, 1);
+        }
+        let stats = renderer.measure();
+        (stats.ease, stats.drawn, share(&image, is_green))
+    };
+    let (ease, dots, area) = state(0.0);
+    assert_eq!(ease, 1.0);
+    let (tight, fewer, same) = state(0.001);
+    assert!(tight >= 3.0 && fewer * 3 < dots, "écart {tight}, {fewer} points au lieu de {dots}");
+    assert!((same / area - 1.0).abs() < 0.12, "la boule couvre {same} au lieu de {area}");
+    let (loose, back, _) = state(1.0e6);
+    assert_eq!((loose, back), (1.0, dots));
 }

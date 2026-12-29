@@ -6,6 +6,7 @@ mod camera;
 mod capture;
 mod detail;
 mod environment;
+mod governor;
 mod gpu;
 mod heap;
 mod lamps;

@@ -44,6 +44,10 @@ pub struct Config {
     pub vsync: bool,
     /// Pas de jeu par seconde.
     pub rate: u32,
+    /// Temps visé sur le GPU pour chaque image affichée dans la fenêtre, en millisecondes : les
+    /// points s'écartent quand la scène est trop lourde pour la machine. Zéro pour ne jamais y
+    /// toucher. Un jeu sans fenêtre l'ignore, ses images ne dépendent pas de la machine.
+    pub gpu_budget: f32,
     /// Dossier des ressources. Aucun modèle ne peut être lu ailleurs par son nom.
     pub assets: PathBuf,
     pub settings: Settings,
@@ -57,6 +61,7 @@ impl Default for Config {
             fullscreen: false,
             vsync: true,
             rate: 60,
+            gpu_budget: 13.0,
             assets: "assets".into(),
             settings: Settings::default(),
         }
