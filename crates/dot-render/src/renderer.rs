@@ -36,6 +36,9 @@ pub struct Settings {
     pub max_visible: u32,
     /// Écarte les nœuds cachés derrière d'autres points.
     pub occlusion: bool,
+    /// Trace les points de la taille d'un pixel dans un shader de calcul, si le GPU sait le faire.
+    /// L'image est la même, plus vite. Fixé à la création.
+    pub compute_raster: bool,
     /// Écart visé entre les points de détail générés de près, en pixels. Zéro les désactive.
     pub detail: f32,
     /// Points de détail affichés au plus par image. Leur mémoire est réservée d'avance.
@@ -58,6 +61,7 @@ impl Default for Settings {
             spacing: 1.0,
             max_visible: 6_000_000,
             occlusion: true,
+            compute_raster: true,
             detail: 2.5,
             max_detail: 1 << 20,
             detail_budget: 1 << 17,
@@ -79,6 +83,8 @@ pub struct Stats {
     pub nodes: u32,
     /// Points réellement dessinés, détails compris.
     pub drawn: u32,
+    /// Parmi eux, ceux que `Settings::compute_raster` a tracés par calcul.
+    pub computed: u32,
     /// Points de détail tirés des règles de matière.
     pub detail: u32,
     /// Points dont les détails ne sont pas encore prêts.
@@ -95,6 +101,7 @@ impl Stats {
     fn update(&mut self, profiler: &Profiler) {
         let tally = profiler.tally();
         self.drawn = tally.drawn;
+        self.computed = tally.computed;
         self.detail = tally.detail;
         self.missing = tally.missing;
         self.passes.clear();
@@ -225,7 +232,7 @@ impl Renderer {
         let size = (size.0.max(1), size.1.max(1));
         let gpu = self.gpu.clone();
         if self.targets.as_ref().is_none_or(|targets| targets.size != size) {
-            self.targets = Some(Targets::new(&gpu, size, &self.pyramids));
+            self.targets = Some(Targets::new(&gpu, size, &self.pyramids, self.raster.has_specks()));
             self.past = None;
         }
         let Some(targets) = &mut self.targets else {
@@ -272,7 +279,8 @@ impl Renderer {
         let mut recorder = Recorder::new(&gpu, &mut self.profiler);
         self.shadows.draw(&mut recorder, &self.raster, &self.library, &targets.pyramid.blank);
         let pyramid = &targets.pyramid.whole;
-        self.raster.sort(&mut recorder, "tri", &self.library, &self.main, pyramid);
+        let specks = targets.specks.as_ref();
+        self.raster.sort(&mut recorder, "tri", &self.library, &self.main, pyramid, specks);
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
             let buffers = [
@@ -292,7 +300,7 @@ impl Renderer {
             };
             let colors = buffers.map(|view| attach(view, clear));
             let mut pass = recorder.render("points", &colors, Some(depth));
-            self.raster.draw(&mut pass, &self.main);
+            self.raster.draw(&gpu, &mut pass, &self.main, specks);
         }
         self.post.fill_holes(&mut recorder, &self.main, targets);
         self.pyramids.build(&mut recorder.compute("pyramide"), &targets.pyramid);

@@ -22,6 +22,7 @@ struct Readback {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Tally {
     pub drawn: u32,
+    pub computed: u32,
     pub detail: u32,
     pub missing: u32,
 }
@@ -153,7 +154,8 @@ impl Profiler {
                 let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(times);
                 let counters: Vec<u32> = bytemuck::pod_collect_to_vec(counters);
                 self.tally = Tally {
-                    drawn: counters[1] + counters[2],
+                    drawn: counters[1] + counters[2] + counters[9],
+                    computed: counters[9],
                     detail: counters[3],
                     missing: counters[5],
                 };

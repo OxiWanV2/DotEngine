@@ -9,12 +9,16 @@ use crate::library::Library;
 use crate::profile::{COUNTERS, Recorder};
 use crate::renderer::Settings;
 use crate::select::Selection;
+use crate::targets::speck_buffer;
 use crate::view::ViewUniform;
 
 pub(crate) const SCENE: &str = include_str!("shaders/scene.wgsl");
 pub(crate) const DOTS: &str = include_str!("shaders/dots.wgsl");
 pub(crate) const HIDDEN: &str = include_str!("shaders/hidden.wgsl");
 pub(crate) const MOTION: &str = include_str!("shaders/motion.wgsl");
+pub(crate) const CARD: &str = include_str!("shaders/card.wgsl");
+pub(crate) const NO_SPLASH: &str = include_str!("shaders/no_splash.wgsl");
+const SPLASH: &str = include_str!("shaders/splash.wgsl");
 /// Début des arguments de chaque appel indirect.
 const DRAW_QUADS: u64 = 16;
 const DRAW_CUBES: u64 = 32;
@@ -71,6 +75,10 @@ pub(crate) struct Raster {
     cubes: wgpu::RenderPipeline,
     quads_depth: wgpu::RenderPipeline,
     cubes_depth: wgpu::RenderPipeline,
+    /// Étale sur l'image les petits points tracés par calcul.
+    reveal: Option<wgpu::RenderPipeline>,
+    /// Tient la place des petits points pour une vue qui n'en trace pas.
+    no_specks: wgpu::Buffer,
     sampler: wgpu::Sampler,
     lists: Lists,
     /// Vignettes, puis cubes.
@@ -183,23 +191,23 @@ impl Raster {
         );
         let arguments_layout =
             bind::layout(device, "arguments", COMPUTE, &[Write, Write, Uniform, Write]);
-        let sort_layout = bind::layout(
-            device,
-            "tri",
-            COMPUTE,
-            &[Write, Write, Write, Uniform, Write, Write, Write, Write, Texel],
-        );
+        let has_specks = settings.compute_raster && gpu.can_splash();
+        let mut sort_slots = vec![Write, Write, Write, Uniform, Write, Write, Write, Write, Texel];
+        sort_slots.extend(has_specks.then_some(Write));
+        let sort_layout = bind::layout(device, "tri", COMPUTE, &sort_slots);
         let list_layout = bind::layout(device, "liste", DRAW, &[Read, Read]);
 
         let cull =
             bind::shader(device, "masquage", &[SCENE, HIDDEN, include_str!("shaders/cull.wgsl")]);
         let arguments =
             bind::shader(device, "arguments", &[include_str!("shaders/arguments.wgsl")]);
-        let classify = detail::shader(gpu, &dot_material::wgsl_translation(std::iter::empty()));
+        let no_rule = dot_material::wgsl_translation(std::iter::empty());
+        let splash = if has_specks { SPLASH } else { NO_SPLASH };
+        let classify = detail::shader(gpu, splash, &no_rule);
         let splat = bind::shader(
             device,
             "points",
-            &[SCENE, MOTION, DOTS, include_str!("shaders/splat.wgsl")],
+            &[SCENE, MOTION, DOTS, CARD, include_str!("shaders/splat.wgsl")],
         );
 
         let sort_groups = [&world_layout, &view_layout, &sort_layout];
@@ -237,6 +245,8 @@ impl Raster {
             cubes: paint("cube", "paint_cube", TriangleStrip, &targets),
             quads_depth: paint("quad_shadow", "paint_shadow", TriangleStrip, &[]),
             cubes_depth: paint("cube_shadow", "paint_shadow", TriangleStrip, &[]),
+            reveal: has_specks.then(|| paint("cover", "reveal", TriangleStrip, &targets)),
+            no_specks: speck_buffer(gpu, (1, 1)),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("polices"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -254,6 +264,10 @@ impl Raster {
             arguments_layout,
             sort_layout,
         }
+    }
+
+    pub fn has_specks(&self) -> bool {
+        self.reveal.is_some()
     }
 
     /// Attend que les règles de matière soient traduites.
@@ -285,7 +299,8 @@ impl Raster {
         ));
     }
 
-    /// Écarte les nœuds masqués puis répartit les points visibles par mode de tracé.
+    /// Écarte les nœuds masqués puis répartit les points visibles par mode de tracé. Les plus petits
+    /// sont tracés aussitôt dans `specks`.
     pub fn sort(
         &self,
         recorder: &mut Recorder<'_>,
@@ -293,6 +308,7 @@ impl Raster {
         library: &Library,
         view: &ViewBuffers,
         pyramid: &wgpu::TextureView,
+        specks: Option<&wgpu::Buffer>,
     ) {
         let device = &recorder.gpu.device;
         let (lists, detail) = (&self.lists, &self.detail);
@@ -320,23 +336,26 @@ impl Raster {
                 detail.store.cache.as_entire_binding(),
             ],
         );
-        let sort = bind::group(
-            device,
-            &self.sort_layout,
-            &[
-                lists.counters.as_entire_binding(),
-                lists.quads.as_entire_binding(),
-                lists.cubes.as_entire_binding(),
-                view.sort.as_entire_binding(),
-                detail.store.work.as_entire_binding(),
-                detail.store.generated.as_entire_binding(),
-                detail.store.cache.as_entire_binding(),
-                detail.store.kept.as_entire_binding(),
-                bind::view(pyramid),
-            ],
-        );
+        let mut sorted = vec![
+            lists.counters.as_entire_binding(),
+            lists.quads.as_entire_binding(),
+            lists.cubes.as_entire_binding(),
+            view.sort.as_entire_binding(),
+            detail.store.work.as_entire_binding(),
+            detail.store.generated.as_entire_binding(),
+            detail.store.cache.as_entire_binding(),
+            detail.store.kept.as_entire_binding(),
+            bind::view(pyramid),
+        ];
+        if self.has_specks() {
+            sorted.push(specks.unwrap_or(&self.no_specks).as_entire_binding());
+        }
+        let sort = bind::group(device, &self.sort_layout, &sorted);
 
         recorder.encoder.clear_buffer(&lists.counters, 0, None);
+        if let Some(specks) = specks {
+            recorder.encoder.clear_buffer(specks, 0, None);
+        }
         let mut pass = recorder.compute(label);
         pass.set_pipeline(&self.cull);
         pass.set_bind_group(0, &cull, &[]);
@@ -383,7 +402,22 @@ impl Raster {
         &self.lists.counters
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, view: &ViewBuffers) {
+    pub fn draw(
+        &self,
+        gpu: &Gpu,
+        pass: &mut wgpu::RenderPass<'_>,
+        view: &ViewBuffers,
+        specks: Option<&wgpu::Buffer>,
+    ) {
+        if let (Some(reveal), Some(specks)) = (&self.reveal, specks) {
+            let generated = self.detail.store.generated.as_entire_binding();
+            let resources = [specks.as_entire_binding(), generated];
+            pass.set_bind_group(0, &self.world, &[]);
+            pass.set_bind_group(1, &view.group, &[]);
+            pass.set_bind_group(2, &bind::group(&gpu.device, &self.list_layout, &resources), &[]);
+            pass.set_pipeline(reveal);
+            pass.draw(0..3, 0..1);
+        }
         self.draw_with(pass, view, &self.quads, &self.cubes);
     }
 

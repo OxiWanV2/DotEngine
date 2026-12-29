@@ -138,7 +138,7 @@ impl Shadows {
     ) {
         for index in (0..CASCADES).filter(|&index| self.pending[index]) {
             let view = &self.buffers[index];
-            raster.sort(recorder, "ombres : tri", library, view, blank);
+            raster.sort(recorder, "ombres : tri", library, view, blank, None);
             let depth = wgpu::RenderPassDepthStencilAttachment {
                 view: &self.layers[index],
                 depth_ops: Some(wgpu::Operations {

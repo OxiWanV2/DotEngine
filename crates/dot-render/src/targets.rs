@@ -26,6 +26,15 @@ pub(crate) fn texture(
     })
 }
 
+pub(crate) fn speck_buffer(gpu: &Gpu, (width, height): (u32, u32)) -> wgpu::Buffer {
+    gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("petits points"),
+        size: u64::from(width) * u64::from(height) * 8,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 /// Textures intermédiaires, à la taille de l'image.
 #[derive(Debug)]
 pub(crate) struct Targets {
@@ -45,13 +54,15 @@ pub(crate) struct Targets {
     pub light: wgpu::TextureView,
     pub bloom: BloomChain,
     pub pyramid: Pyramid,
+    /// Petits points tracés par calcul : profondeur et identifiant du plus proche en chaque pixel.
+    pub specks: Option<wgpu::Buffer>,
     pub history: History,
     /// Correction d'exposition de l'œil, lue et écrite à tour de rôle.
     pub gaze: [wgpu::TextureView; 2],
 }
 
 impl Targets {
-    pub fn new(gpu: &Gpu, size: (u32, u32), builder: &PyramidBuilder) -> Self {
+    pub fn new(gpu: &Gpu, size: (u32, u32), builder: &PyramidBuilder, has_specks: bool) -> Self {
         let target = |label, format| {
             texture(gpu, label, size, format, TextureUsages::RENDER_ATTACHMENT, 1)
                 .create_view(&Default::default())
@@ -71,6 +82,7 @@ impl Targets {
             depth: target("visibilité", TextureFormat::Depth32Float),
             pyramid: builder.create(gpu, size, &distance),
             distance,
+            specks: has_specks.then(|| speck_buffer(gpu, size)),
             history: History::new(gpu, size),
             gaze: [(); 2].map(|()| {
                 texture(gpu, "regard", (1, 1), GAZE, TextureUsages::RENDER_ATTACHMENT, 1)
