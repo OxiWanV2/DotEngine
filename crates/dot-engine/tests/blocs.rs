@@ -203,6 +203,38 @@ fn un_bloc_lumineux_eclaire_tant_qu_il_est_pose() {
 }
 
 #[test]
+fn le_jour_n_entre_pas_dans_une_piece_fermee() {
+    let Some(mut play) = start() else { return };
+    let white = Vec3::ONE;
+    play.engine.environment = Environment {
+        sky: Sky::Gradient { top: white, horizon: white, bottom: white },
+        sun: Sun { intensity: 0.0, ..Sun::default() },
+        occlusion: 0.0,
+        ..Environment::default()
+    };
+    let volume = volume(&play);
+    for (x, y, z) in (0..9).flat_map(|x| (0..6).flat_map(move |y| (0..9).map(move |z| (x, y, z)))) {
+        if [x, z].contains(&0) || [x, z].contains(&8) || [0, 5].contains(&y) {
+            volume.set(IVec3::new(x, y, z), STONE);
+        }
+    }
+    play.engine.camera = Camera::looking_at(DVec3::new(4.5, 2.5, 7.0), DVec3::new(4.5, 2.5, 0.0));
+    let mut light = |volume: &Volume, opening: u8| {
+        for x in 3..6 {
+            for z in 5..8 {
+                volume.set(IVec3::new(x, 5, z), opening);
+            }
+        }
+        let image = play.shoot().unwrap();
+        let pixels = image.pixels.as_chunks::<4>().0;
+        pixels.iter().map(|pixel| f32::from(pixel[1])).sum::<f32>() / pixels.len() as f32
+    };
+    let (closed, open) = (light(&volume, STONE), light(&volume, AIR));
+    assert!(closed < open * 0.3 && open > 60.0, "fermée {closed}, ouverte {open}");
+    assert!((light(&volume, STONE) - closed).abs() < 1.0, "refermée");
+}
+
+#[test]
 fn retirer_les_blocs_rend_tout() {
     let Some(mut play) = start() else { return };
     play.engine.finish_scenery(1.0);

@@ -3,6 +3,7 @@
 mod animator;
 mod app;
 mod clock;
+mod crew;
 mod engine;
 mod error;
 mod font;

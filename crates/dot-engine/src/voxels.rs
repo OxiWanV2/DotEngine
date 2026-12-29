@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use dot_core::Transform;
-use dot_render::{Lamp, ModelId, Prepared, RenderError, Renderer};
+use dot_render::{Lamp, ModelId, Openness, Prepared, RenderError, Renderer};
 use dot_voxel::{Glow, Patch, SIDE, Volume, key_of};
 use glam::{DVec3, IVec3};
-use rayon::ThreadPool;
 
+use crate::crew::{Crew, Pace};
 use crate::solid::Solid;
 use crate::world::{Object, ObjectId, World};
 
@@ -19,16 +19,11 @@ const ARRIVALS: usize = 6;
 const HOLD: f64 = 2.0;
 /// Distance au-delà de laquelle un bloc lumineux n'éclaire plus son entourage.
 const LIT: f64 = 120.0;
+/// Boîte où l'on mesure le jour qui entre sous terre, en cases, et pas de ses déplacements.
+const DAYLIGHT: IVec3 = IVec3::new(128, 96, 128);
+const DAYLIGHT_STEP: i32 = 16;
 const PATIENCE: Duration = Duration::from_secs(60);
 const NAME: &str = "blocs";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pace {
-    /// Sans ralentir le jeu.
-    Smooth,
-    /// Avec tout le processeur.
-    Blocking,
-}
 
 struct Part {
     prepared: Prepared,
@@ -49,6 +44,15 @@ struct Tile {
     job: u64,
 }
 
+/// Mesure du jour autour de la caméra, refaite quand elle s'éloigne ou que le jeu change un bloc.
+#[derive(Debug, Default)]
+struct Daylight {
+    /// Première case de la dernière boîte demandée.
+    low: Option<IVec3>,
+    is_stale: bool,
+    next: Option<Receiver<Openness>>,
+}
+
 /// Monde en blocs affiché autour de la caméra.
 ///
 /// Les morceaux sont fabriqués en tâche de fond. Une case modifiée change aussitôt pour la
@@ -58,7 +62,10 @@ pub struct Voxels {
     volume: Arc<Volume>,
     /// Distance de vue.
     pub reach: f64,
-    pool: Option<ThreadPool>,
+    /// Part de la lumière du ciel gardée au plus profond des grottes. Un, et elles ne
+    /// s'assombrissent pas.
+    pub gloom: f32,
+    crew: Crew,
     sender: Sender<Delivery>,
     arrivals: Receiver<Delivery>,
     tiles: HashMap<IVec3, Tile>,
@@ -68,23 +75,17 @@ pub struct Voxels {
     ground: Option<ObjectId>,
     building: usize,
     job: u64,
+    daylight: Daylight,
 }
 
 impl Voxels {
     pub fn new(volume: Volume) -> Self {
-        let threads = std::thread::available_parallelism().map_or(4, usize::from);
-        // Un groupe à part : le jeu ne doit pas attendre derrière la fabrication du décor.
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads((threads / 3).clamp(1, 8))
-            .thread_name(|index| format!("blocs {index}"))
-            .build()
-            .inspect_err(|error| log::warn!("blocs fabriqués sans fil à part : {error}"))
-            .ok();
         let (sender, arrivals) = channel();
         Self {
             volume: Arc::new(volume),
             reach: 320.0,
-            pool,
+            gloom: 0.015,
+            crew: Crew::new("blocs"),
             sender,
             arrivals,
             tiles: HashMap::new(),
@@ -93,6 +94,7 @@ impl Voxels {
             ground: None,
             building: 0,
             job: 0,
+            daylight: Daylight::default(),
         }
     }
 
@@ -128,6 +130,7 @@ impl Voxels {
             world.remove(ground);
         }
         self.tiles.drain().for_each(|(_, tile)| clear(tile.shown, world, renderer));
+        show_daylight(renderer, None);
     }
 
     /// Fabrique ce qui se voit d'un endroit, jusqu'à la part `share` de la distance de vue, et ne
@@ -156,6 +159,13 @@ impl Voxels {
                 }
             }
         }
+        // Une mesure en cours peut dater d'avant le déplacement : on attend aussi la suivante.
+        for _ in 0..2 {
+            self.measure_daylight(eye, Pace::Blocking);
+            if let Some(next) = self.daylight.next.take() {
+                show_daylight(renderer, next.recv_timeout(PATIENCE).ok());
+            }
+        }
     }
 
     pub(crate) fn follow(&mut self, world: &mut World, renderer: &mut Renderer, eye: DVec3) {
@@ -168,12 +178,51 @@ impl Voxels {
         }
         self.plan(world, renderer, eye);
         self.renew(world);
-        let workers = self.pool.as_ref().map_or(1, ThreadPool::current_num_threads);
-        while self.building < workers * 2
+        while self.building < self.crew.stock(Pace::Smooth)
             && let Some(key) = self.wanted.pop()
         {
             self.build(vec![key], Pace::Smooth);
         }
+        match self.daylight.next.as_ref().map(Receiver::try_recv) {
+            Some(Err(TryRecvError::Empty)) => {}
+            measured => {
+                if let Some(measured) = measured {
+                    show_daylight(renderer, measured.ok());
+                }
+                self.daylight.next = None;
+                self.measure_daylight(eye, Pace::Smooth);
+            }
+        }
+    }
+
+    /// Lance la mesure du jour autour d'un endroit, si celle que l'on a ne vaut plus.
+    fn measure_daylight(&mut self, eye: DVec3, pace: Pace) {
+        let step = IVec3::splat(DAYLIGHT_STEP);
+        let corner = self.volume.cell_at(eye) - DAYLIGHT / 2 + step / 2;
+        let low = corner.div_euclid(step) * step;
+        let is_known = self.daylight.low == Some(low) && !self.daylight.is_stale;
+        if self.daylight.next.is_some() || is_known {
+            return;
+        }
+        let (sender, next) = channel();
+        self.daylight = Daylight { low: Some(low), is_stale: false, next: Some(next) };
+        let volume = self.volume.clone();
+        let least = (self.gloom.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let work = move || {
+            let mut measured = volume.openness(low, DAYLIGHT);
+            measured.values.iter_mut().for_each(|value| *value = least.max(*value));
+            let cell = volume.cell();
+            Openness {
+                origin: measured.low.as_dvec3() * f64::from(cell),
+                cell,
+                size: measured.size.as_uvec3(),
+                values: measured.values,
+            }
+        };
+        // Le jeu a pu se fermer entre-temps.
+        self.crew.launch(pace, work, move |measured| {
+            let _ = measured.map(|measured| sender.send(measured));
+        });
     }
 
     pub(crate) fn gather_lamps(&self, eye: DVec3, lamps: &mut Vec<Lamp>) {
@@ -239,13 +288,14 @@ impl Voxels {
         if changed.is_empty() {
             return;
         }
+        self.daylight.is_stale = true;
         let side = self.side();
         for key in &changed {
             let centre = (key.as_dvec3() + 0.5) * side;
             world.stir(centre, (side * 0.5) as f32 + self.volume.cell());
         }
         let known = changed.into_iter().filter(|key| self.tiles.contains_key(key)).collect();
-        self.build(known, Pace::Smooth);
+        self.build(known, Pace::Blocking);
     }
 
     fn build(&mut self, keys: Vec<IVec3>, pace: Pace) {
@@ -264,17 +314,12 @@ impl Voxels {
                 let Patch { origin, lamps, .. } = patch;
                 prepared.map(|prepared| Part { prepared, origin, lamps })
             };
-            let parts = keys
-                .into_iter()
-                .map(|key| (key, volume.patch(key).map(prepare).transpose()))
-                .collect();
-            // Le jeu a pu se fermer entre-temps.
-            let _ = sender.send(Delivery { job, parts });
+            keys.into_iter().map(|key| (key, volume.patch(key).map(prepare).transpose())).collect()
         };
-        match self.pool.as_ref().filter(|_| pace == Pace::Smooth) {
-            Some(pool) => pool.spawn(work),
-            None => rayon::spawn(work),
-        }
+        // Le jeu a pu se fermer entre-temps.
+        self.crew.launch(pace, work, move |parts: Option<Vec<_>>| {
+            let _ = sender.send(Delivery { job, parts: parts.unwrap_or_default() });
+        });
     }
 
     fn receive(&mut self, delivery: Delivery, world: &mut World, renderer: &mut Renderer) {
@@ -310,6 +355,12 @@ impl Voxels {
             }
             clear(old, world, renderer);
         }
+    }
+}
+
+fn show_daylight(renderer: &mut Renderer, openness: Option<Openness>) {
+    if let Err(error) = renderer.set_openness(openness.as_ref()) {
+        log::warn!("jour souterrain ignoré : {error}");
     }
 }
 
