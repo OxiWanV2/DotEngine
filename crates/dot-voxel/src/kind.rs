@@ -76,6 +76,8 @@ impl Kind {
             roughness: 0.06,
             motion: Motion::Wave,
             motion_strength: 0.03,
+            // Vue d'en dessous, elle laisse encore passer le jour.
+            translucency: 0.7,
             solid: false,
             ..Material::new("eau")
         };
