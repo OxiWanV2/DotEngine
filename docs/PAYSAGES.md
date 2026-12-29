@@ -120,7 +120,6 @@ use dot_engine::prelude::*;
 
 let storm = Wind { direction: Vec3::X, force: 1.4, agitation: 0.9 };
 let calm = Wind { force: 0.0, ..Wind::default() };
-# let _ = (storm, calm);
 ```
 
 ## Ciel, jour et nuit
