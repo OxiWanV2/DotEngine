@@ -31,7 +31,7 @@ struct Entry {
 
 struct Cache {
     head: u32,
-    // Réduit le nombre de détails quand la place manque.
+    // Part des détails voulus que la place disponible permet.
     thrift: f32,
     unused: vec2u,
     entries: array<Entry>,
@@ -50,7 +50,9 @@ struct Parent {
     across: vec3f,
     along: vec3f,
     radius: f32,
+    // Détails à montrer, et combien il en faudrait sans manque de place.
     count: f32,
+    wanted: f32,
     base: vec3f,
     curvature: f32,
     seed: u32,
@@ -64,11 +66,12 @@ fn thrift() -> f32 {
     return select(1.0, cache.thrift, cache.thrift > 0.0);
 }
 
-// Nombre de détails, fractionnaire : le dernier apparaît en grandissant.
-fn child_count(pixels: f32) -> f32 {
-    let ratio = pixels / (1.1 * view.detail);
+// Nombre de détails, fractionnaire : le dernier apparaît en grandissant. Quand la place manque,
+// les détails sont plus gros et les points les plus petits n'en demandent plus.
+fn child_count(pixels: f32, share: f32) -> f32 {
+    let ratio = pixels * sqrt(share) / (1.1 * view.detail);
     let count = mix(1.0, FILL * ratio * ratio, smoothstep(START, FULL, ratio));
-    return clamp(count * thrift(), 1.0, f32(PACK << (LEVELS - 1u)));
+    return clamp(count, 1.0, f32(PACK << (LEVELS - 1u)));
 }
 
 fn wants_detail(id: u32, found: Dot) -> bool {
@@ -83,7 +86,7 @@ fn wants_detail(id: u32, found: Dot) -> bool {
     let draw = draws[batch.draw];
     let origin = read_origin(nodes[draw.node], batch.first + id % BATCH_DOTS);
     let radius = origin.size * 0.5 * instances[draw.instance].scale;
-    return radius * pixels_per_unit(found.position) > START * 1.1 * view.detail;
+    return radius * pixels_per_unit(found.position) * sqrt(thrift()) > START * 1.1 * view.detail;
 }
 
 fn read_parent(id: u32) -> Parent {
@@ -111,7 +114,9 @@ fn read_parent(id: u32) -> Parent {
     parent.base = origin.color;
     parent.curvature = origin.curvature;
     let position = move_point(instance.now, parent.place);
-    parent.count = child_count(parent.radius * instance.scale * pixels_per_unit(position));
+    let pixels = parent.radius * instance.scale * pixels_per_unit(position);
+    parent.count = child_count(pixels, thrift());
+    parent.wanted = child_count(pixels, 1.0);
     // Même tirage que sur le processeur.
     let corner = bitcast<vec3u>(node.low);
     let place = hash(hash(hash(corner.x) ^ corner.y) ^ corner.z);
@@ -149,20 +154,39 @@ fn find(key: vec2u) -> u32 {
     return NOWHERE;
 }
 
+fn was_covered(parent: Parent, radius: f32) -> bool {
+    if lists.pyramid == 0u {
+        return false;
+    }
+    let place = move_point(instances[parent.instance].past, parent.place);
+    let clip = view.past * vec4f(place - sight(place) * radius, 1.0);
+    if clip.w <= view.near {
+        return false;
+    }
+    let pixel = (vec2f(clip.x, -clip.y) / clip.w * 0.5 + 0.5) * view.size;
+    let reach = radius * view.focal / select(clip.w, 1.0, (view.flags & VIEW_FLAT) != 0u);
+    return is_covered(pixel - reach, pixel + reach, clip.z / clip.w);
+}
+
 // Inscrit un point à remplacer. Rend faux si ses détails ne sont pas prêts : il reste tel quel.
 fn plant(id: u32) -> bool {
     let parent = read_parent(id);
     let instance = instances[parent.instance];
     let surface = surfaces[parent.surface];
     let position = move_point(instance.now, parent.place);
-    if !on_screen(position, (parent.radius + surface.relief) * instance.scale) {
+    let radius = (parent.radius + surface.relief) * instance.scale;
+    if !on_screen(position, radius) {
         return true;
     }
     let outward = normalize(turn(instance.now, parent.normal));
     if (surface.flags & SOLID) != 0u && dot(outward, sight(position)) > 0.35 {
         return true;
     }
-    atomicAdd(&counters.wanted, u32(ceil(parent.count / thrift())));
+    // Un point caché ne prend pas la place de détails visibles.
+    if was_covered(parent, radius) {
+        return false;
+    }
+    atomicAdd(&counters.wanted, u32(ceil(parent.wanted)));
 
     let wanted = u32(ceil(log2(max(parent.count / f32(PACK), 1.0))));
     atomicAdd(&counters.held, 1u << wanted);

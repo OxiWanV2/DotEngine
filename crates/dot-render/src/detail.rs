@@ -5,12 +5,14 @@ use wgpu::BufferUsages;
 
 use crate::bind;
 use crate::gpu::Gpu;
-use crate::raster::{DOTS, GpuLoose, SCENE};
+use crate::raster::{DOTS, GpuLoose, HIDDEN, SCENE};
 use crate::rules::Rules;
 
 /// Détails calculés ensemble pour un même point.
 const PACK: u32 = 32;
 const ENTRY_BYTES: u64 = 24;
+/// Un point proche du seuil n'emploie que quelques détails de son paquet.
+const SPARE: u32 = 4;
 const MAX_WISHES: u32 = 1 << 14;
 
 /// Tire des points de détail des règles de matière et les garde d'une image à l'autre.
@@ -48,10 +50,10 @@ impl Store {
         let is_empty = dots == 0;
         let dots = dots.max(PACK * 16);
         let budget = budget.div_ceil(PACK).clamp(64, 1 << 14);
-        let kept = (dots / PACK * 2).max(budget * 4).next_power_of_two();
+        let kept = (dots / PACK * SPARE).max(budget * 4).next_power_of_two();
         let room = DetailRoom {
             dots,
-            packs: dots / PACK * 2,
+            packs: kept,
             wishes: MAX_WISHES,
             budget,
             kept: (kept - budget) / 10 * 9,
@@ -67,7 +69,7 @@ impl Store {
         Self {
             work: buffer("détails à faire", u64::from(room.packs + room.wishes + room.budget) * 8),
             generated: buffer("détails", u64::from(dots) * size_of::<GpuLoose>() as u64),
-            cache: buffer("cache de détails", 16 + u64::from(kept) * 2 * ENTRY_BYTES),
+            cache: buffer("cache de détails", 16 + u64::from(kept) * 4 * ENTRY_BYTES),
             kept: buffer("détails gardés", u64::from(kept * PACK) * 16),
             room,
             is_empty,
@@ -121,6 +123,7 @@ pub(crate) fn shader(gpu: &Gpu, translation: &str) -> wgpu::ShaderModule {
             include_str!("shaders/rule.wgsl"),
             &wgsl_interpreter(),
             translation,
+            HIDDEN,
             include_str!("shaders/classify.wgsl"),
             include_str!("shaders/detail.wgsl"),
         ],

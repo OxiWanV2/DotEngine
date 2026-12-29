@@ -20,12 +20,15 @@ struct Lists {
     packs: u32,
     wishes: u32,
     budget: u32,
+    // Nul si l'image précédente ne dit rien de celle-ci.
+    pyramid: u32,
 }
 
 @group(2) @binding(0) var<storage, read_write> counters: Counters;
 @group(2) @binding(1) var<storage, read_write> quads: array<u32>;
 @group(2) @binding(2) var<storage, read_write> cubes: array<u32>;
 @group(2) @binding(3) var<uniform> lists: Lists;
+@group(2) @binding(8) var pyramid: texture_2d<f32>;
 
 var<workgroup> quad_count: atomic<u32>;
 var<workgroup> cube_count: atomic<u32>;
