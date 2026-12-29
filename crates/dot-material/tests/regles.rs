@@ -4,7 +4,7 @@ use dot_core::rng::Rng;
 use dot_core::{Primitive, build_tree};
 use dot_format::{Dot, MAX_MATERIALS, Material, Model};
 use dot_material::{
-    Defaults, MAX_COST, MAX_SOURCE, Painted, Program, RuleError, Site, bake, library,
+    Defaults, MAX_COST, MAX_SOURCE, Painted, Program, RuleError, Site, bake, flatten, library,
 };
 use glam::Vec3;
 
@@ -223,10 +223,10 @@ fn aucune_regle_au_hasard_ne_sort_de_ses_bornes() {
         accepted += 1;
         assert!(program.cost() <= MAX_COST);
         let limit = program.max_height(low, high);
-        for _ in 0..12 {
+        let sites: [Site; 8] = std::array::from_fn(|_| {
             let place =
                 |rng: &mut Rng| Vec3::from_array([0, 1, 2].map(|i| rng.range(low[i], high[i])));
-            let site = Site {
+            Site {
                 position: place(&mut rng),
                 normal: rng.direction(),
                 base: Vec3::splat(rng.unit()),
@@ -234,9 +234,12 @@ fn aucune_regle_au_hasard_ne_sort_de_ses_bornes() {
                 curvature: rng.range(-1.0, 1.0),
                 piece: rng.unit(),
                 spot: rng.direction(),
-            };
-            let painted = program.paint(&site);
-            let (height, alone) = (painted.height, program.height(&site));
+            }
+        });
+        for (site, together) in sites.iter().zip(program.paint_many(&sites)) {
+            let painted = program.paint(site);
+            assert_eq!(painted, together, "un groupe se calcule comme chacun de ses points");
+            let (height, alone) = (painted.height, program.height(site));
             assert!(height.abs() <= limit * 1.001 + 1.0e-4, "{height} dépasse {limit}\n{source}");
             assert!((height - alone).abs() <= height.abs() * 1.0e-4 + 1.0e-4, "{source}");
             assert!(painted.color.is_finite() && painted.size >= 0.05 && painted.emission >= 0.0);
@@ -355,6 +358,22 @@ fn le_relief_penche_les_normales() {
     for dot in &baked.dots {
         assert!(Vec3::from(dot.normal().unwrap()).distance(expected) < 0.01);
     }
+}
+
+#[test]
+fn aplatir_garde_les_couleurs_et_retire_les_regles() {
+    let model = ball("height = 0.3 color = mix(#ff0000, #0000ff, step(0, p.y)) roughness = 0.4");
+    let flat = flatten(model.clone()).unwrap();
+    assert!(flat.materials.iter().all(|material| material.rule.is_none()));
+    assert_eq!(flat.dots.len(), model.dots.len());
+    for (dot, before) in flat.dots.iter().zip(&model.dots) {
+        assert_eq!(dot.position, before.position, "de si loin, le relief ne se voit pas");
+        let expected = if before.position[1] >= 0.0 { [0, 0, 255, 255] } else { [255, 0, 0, 255] };
+        assert_eq!(dot.color, expected);
+        let roughness = flat.materials[usize::from(dot.material)].roughness;
+        assert!((roughness - 0.4).abs() < 0.02, "{roughness}");
+    }
+    assert!(flatten(ball("height = oups")).is_err());
 }
 
 #[test]

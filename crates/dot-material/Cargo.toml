@@ -15,6 +15,7 @@ bytemuck.workspace = true
 dot-core.workspace = true
 dot-format.workspace = true
 glam.workspace = true
+pulp.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
 
