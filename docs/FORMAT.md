@@ -95,7 +95,7 @@ Les points sont enregistrés dans le repère du modèle. Un point `p` du groupe 
 | `nom` | Nom |
 | `f32` × 4 | Rugosité, métal, émission, translucidité |
 | `f32` | Amplitude du mouvement |
-| `u8` | Orientation : 0 posé sur la surface, 1 face à la caméra |
+| `u8` | Orientation : 0 posé sur la surface, 1 face à la caméra, 2 debout |
 | `u8` | Mouvement : 0 immobile, 1 balancement, 2 vague |
 | `u8` | Bit 0 : éclairé. Bit 1 : surface fermée |
 | `texte` | Règle de la matière, vide s'il n'y en a pas |

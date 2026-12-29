@@ -21,7 +21,12 @@ struct View {
     past_jitter: vec2f,
     // Écart visé entre points de détail, en pixels, zéro pour ne pas en générer.
     detail: f32,
-    unused: vec3f,
+    // Part des frémissements dans le vent.
+    agitation: f32,
+    // Direction du vent dans le plan XZ, de longueur égale à sa force.
+    wind: vec2f,
+    // Origine des positions, dans le carré où les mouvements se répètent.
+    anchor: vec3f,
 }
 
 struct Node {
@@ -83,6 +88,8 @@ struct Loose {
 
 const VIEW_FLAT = 1u;
 const VIEW_STOCHASTIC = 2u;
+// L'image précédente existe et montre la même scène.
+const VIEW_PAST = 4u;
 const DRAW_ROOT = 1u;
 
 const LAYER_MASK = 255u;
@@ -96,6 +103,8 @@ const SOFT = 1u << 22u;
 const ROUND = 1u << 23u;
 // La règle dessine dans chaque point au lieu de couvrir une surface.
 const WHOLE = 1u << 24u;
+// Debout, tourné vers l'observateur sans se coucher.
+const UPRIGHT = 1u << 25u;
 
 const LOOSE = 0x80000000u;
 const GENERATED = 0x40000000u;

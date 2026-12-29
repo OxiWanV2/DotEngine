@@ -80,7 +80,13 @@ fn sun_visibility(p: vec3f, n: vec3f, pixel: vec2f) -> f32 {
             let offset = vec2f(cos(angle), sin(angle)) * sqrt((f32(k) + 0.5) / 10.0) * blur;
             lit += textureSampleCompareLevel(shadow_map, shadow_sampler, spot.xy + offset, i, depth);
         }
-        return lit / 10.0;
+        lit /= 10.0;
+        if i == 3u {
+            // Au bout de la zone couverte, l'ombre s'efface au lieu d'être coupée.
+            let edge = abs(spot.xy * 2.0 - 1.0);
+            lit = mix(lit, 1.0, smoothstep(0.75, 0.94, max(edge.x, edge.y)));
+        }
+        return lit;
     }
     return 1.0;
 }
@@ -114,18 +120,16 @@ fn reflect_light(skin: Skin, eye: vec3f, light: vec3f) -> vec3f {
     return (result + spread * shade * fresnel) * facing;
 }
 
-// Reflet de l'environnement, d'après l'approximation analytique de Karis.
-fn reflect_sky(skin: Skin, eye: vec3f, occlusion: f32) -> vec3f {
+// Part de l'environnement qui se reflète, d'après l'approximation analytique de Karis.
+fn sky_gain(skin: Skin, eye: vec3f, direction: vec3f, occlusion: f32) -> vec3f {
     let nv = max(dot(skin.normal, eye), 0.0);
     let base = mix(vec3f(0.04), skin.albedo, skin.metallic);
     let r = skin.roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
     let a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
     let scale = vec2f(-1.04, 1.04) * a + r.zw;
-    let direction = reflect(-eye, skin.normal);
     // Un creux ne voit pas le ciel : le reflet s'éteint avec l'occlusion.
     let open = clamp(pow(nv + occlusion, exp2(-16.0 * skin.roughness - 1.0)) - 1.0 + occlusion, 0.0, 1.0);
-    let sky = sky_at(direction, skin.roughness * 6.0) * smoothstep(-0.25, 0.1, dot(direction, skin.normal));
-    return sky * (base * scale.x + scale.y) * open;
+    return (base * scale.x + scale.y) * open * smoothstep(-0.25, 0.1, dot(direction, skin.normal));
 }
 
 fn lamp_light(lamp: Lamp, p: vec3f, skin: Skin, eye: vec3f) -> vec3f {

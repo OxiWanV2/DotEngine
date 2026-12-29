@@ -136,8 +136,10 @@ fn description(model: &Model, size: u64) -> String {
                 Motion::Sway => traits.push("bouge au vent".into()),
                 Motion::Wave => traits.push("ondule".into()),
             }
-            if material.facing == Facing::Camera {
-                traits.push("face à la caméra".into());
+            match material.facing {
+                Facing::Surface => {}
+                Facing::Camera => traits.push("face à la caméra".into()),
+                Facing::Upright => traits.push("debout".into()),
             }
             if let Some(rule) = &material.rule {
                 traits.push(format!("règle de {} lignes", rule.lines().count()));

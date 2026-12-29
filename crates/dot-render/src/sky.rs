@@ -219,8 +219,21 @@ pub(crate) struct SkyMap {
     pub levels: Vec<Vec<Vec3>>,
     /// Éclairement en harmoniques sphériques d'ordre deux, déjà convolué par le cosinus.
     pub harmonics: [Vec3; 9],
-    /// Part de la lumière du soleil qui atteint le sol.
-    pub sunlight: Vec3,
+}
+
+/// Astre qui éclaire l'atmosphère.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Glow {
+    pub direction: Vec3,
+    pub weight: Vec3,
+}
+
+/// Part de la lumière d'un astre qui atteint le sol.
+pub(crate) fn sunlight(sky: &Sky, direction: Vec3) -> Vec3 {
+    match sky {
+        Sky::Atmosphere { haze, .. } => atmosphere(*haze).sunlight(EYE, direction.y),
+        _ => Vec3::ONE,
+    }
 }
 
 pub(crate) fn direction_of(uv: Vec2) -> Vec3 {
@@ -230,39 +243,94 @@ pub(crate) fn direction_of(uv: Vec2) -> Vec3 {
     Vec3::new(cos * height.cos(), height.sin(), sin * height.cos())
 }
 
+fn each_direction(color: impl Fn(Vec3) -> Vec3 + Sync) -> Vec<Vec3> {
+    let at = |index: usize| {
+        let x = (index % WIDTH) as f32 + 0.5;
+        let y = (index / WIDTH) as f32 + 0.5;
+        color(direction_of(Vec2::new(x / WIDTH as f32, y / HEIGHT as f32)))
+    };
+    (0..WIDTH * HEIGHT).into_par_iter().map(at).collect()
+}
+
+/// Ciel d'un seul astre, symétrique de part et d'autre de lui : on n'en calcule qu'une moitié, sur
+/// quelques azimuts resserrés autour de l'astre.
+struct Half {
+    texels: Vec<Vec3>,
+    /// Azimuts calculés qui encadrent chaque colonne de la carte.
+    columns: Vec<(usize, f32)>,
+}
+
+impl Half {
+    const TURNS: usize = 56;
+
+    fn new(air: &Atmosphere, glow: &Glow, ground: Vec3) -> Self {
+        let last = (Self::TURNS - 1) as f32;
+        let heading = glow.direction.z.atan2(glow.direction.x);
+        let texels = (0..Self::TURNS * HEIGHT)
+            .into_par_iter()
+            .map(|index| {
+                let turn = heading + PI * ((index % Self::TURNS) as f32 / last).powi(2);
+                let v = ((index / Self::TURNS) as f32 + 0.5) / HEIGHT as f32;
+                let direction = direction_of(Vec2::new(turn / TAU, v));
+                // Un éclairement de π donne une luminance de un sur une surface blanche.
+                air.radiance(direction, glow.direction, ground) * glow.weight * PI
+            })
+            .collect();
+        let columns = (0..WIDTH)
+            .map(|column| {
+                let turn = (column as f32 + 0.5) / WIDTH as f32 * TAU - heading;
+                let apart = (turn + PI).rem_euclid(TAU) - PI;
+                let place = (apart.abs() / PI).sqrt() * last;
+                let first = place.min(last - 1.0) as usize;
+                (first, place - first as f32)
+            })
+            .collect();
+        Self { texels, columns }
+    }
+
+    fn at(&self, row: usize, column: usize) -> Vec3 {
+        let (first, share) = self.columns[column];
+        let start = row * Self::TURNS + first;
+        self.texels[start].lerp(self.texels[start + 1], share)
+    }
+}
+
 impl SkyMap {
-    /// `sun` pointe vers le soleil. Les luminances sont relatives à son intensité.
-    pub fn new(sky: &Sky, sun: Vec3) -> Self {
-        let atmosphere = match sky {
-            Sky::Atmosphere { haze, .. } => Some(atmosphere(haze.clamp(0.0, 20.0))),
-            _ => None,
-        };
-        let color = |direction: Vec3| match (sky, &atmosphere) {
-            (Sky::Plain { color }, _) => *color,
-            (Sky::Gradient { top, horizon, bottom }, _) => {
+    /// Lumière que le ciel seul envoie sur une surface tournée vers le haut.
+    pub fn light_on_ground(&self) -> Vec3 {
+        self.harmonics.iter().zip(basis(Vec3::Y)).map(|(sum, weight)| *sum * weight).sum()
+    }
+
+    pub fn new(sky: &Sky, glows: &[Glow]) -> Self {
+        let texels = match sky {
+            Sky::Plain { color } => vec![*color; WIDTH * HEIGHT],
+            Sky::Gradient { top, horizon, bottom } => each_direction(|direction| {
                 let height = direction.y;
                 let edge = if height > 0.0 { *top } else { *bottom };
                 horizon.lerp(edge, height.abs().sqrt())
+            }),
+            Sky::Atmosphere { haze, ground } => {
+                let air = atmosphere(*haze);
+                // Un astre trop bas n'éclaire même plus le haut de l'atmosphère.
+                let is_useful =
+                    |glow: &&Glow| glow.direction.y > -0.35 && glow.weight.max_element() > 0.0;
+                let halves: Vec<Half> = glows
+                    .iter()
+                    .filter(is_useful)
+                    .map(|glow| Half::new(&air, glow, *ground))
+                    .collect();
+                (0..WIDTH * HEIGHT)
+                    .map(|index| {
+                        let (row, column) = (index / WIDTH, index % WIDTH);
+                        halves.iter().map(|half| half.at(row, column)).sum()
+                    })
+                    .collect()
             }
-            // Un éclairement de π donne une luminance de un sur une surface blanche.
-            (Sky::Atmosphere { ground, .. }, Some(air)) => {
-                air.radiance(direction, sun, *ground) * PI
-            }
-            _ => Vec3::ZERO,
         };
-        let texels: Vec<Vec3> = (0..WIDTH * HEIGHT)
-            .into_par_iter()
-            .map(|index| {
-                let x = (index % WIDTH) as f32 + 0.5;
-                let y = (index / WIDTH) as f32 + 0.5;
-                color(direction_of(Vec2::new(x / WIDTH as f32, y / HEIGHT as f32)))
-            })
-            .collect();
-        let sunlight = atmosphere.map_or(Vec3::ONE, |air| air.sunlight(EYE, sun.y));
         let harmonics = project(&texels);
         let mut levels = vec![texels];
         levels.extend((1..LEVELS).map(|level| blur(&levels[0], level)).collect::<Vec<_>>());
-        Self { levels, harmonics, sunlight }
+        Self { levels, harmonics }
     }
 }
 
@@ -282,12 +350,13 @@ fn sample(texels: &[Vec3], direction: Vec3) -> Vec3 {
 
 /// Moyenne du ciel dans le lobe de réflexion GGX de chaque direction.
 fn blur(texels: &[Vec3], level: usize) -> Vec<Vec3> {
-    const SAMPLES: usize = 96;
+    // Un reflet net se contente de peu d'échantillons, et c'est lui qui remplit la plus grande image.
+    let samples = [24, 48, 96][(level - 1).min(2)];
     let roughness = level as f32 / (LEVELS - 1) as f32;
     let spread = roughness.powi(4);
-    let lobe: Vec<(Vec3, f32)> = (0..SAMPLES)
+    let lobe: Vec<(Vec3, f32)> = (0..samples)
         .filter_map(|index| {
-            let share = (index as f32 + 0.5) / SAMPLES as f32;
+            let share = (index as f32 + 0.5) / samples as f32;
             let cos = ((1.0 - share) / (1.0 + (spread - 1.0) * share)).sqrt();
             let sin = (1.0 - cos * cos).max(0.0).sqrt();
             let turn = index as f32 * 2.399_963;
@@ -314,6 +383,7 @@ fn blur(texels: &[Vec3], level: usize) -> Vec<Vec3> {
 
 /// Les tables ne dépendent que de la brume : on garde les dernières calculées.
 fn atmosphere(haze: f32) -> std::sync::Arc<Atmosphere> {
+    let haze = haze.clamp(0.0, 20.0);
     use std::sync::{Arc, Mutex, PoisonError};
     static CACHE: OnceLock<Mutex<Option<Arc<Atmosphere>>>> = OnceLock::new();
     let mut cached =
@@ -361,13 +431,17 @@ fn project(texels: &[Vec3]) -> [Vec3; 9] {
 mod tests {
     use super::*;
 
+    fn under(sky: &Sky, sun: Vec3) -> SkyMap {
+        SkyMap::new(sky, &[Glow { direction: sun, weight: Vec3::ONE }])
+    }
+
     fn irradiance(map: &SkyMap, normal: Vec3) -> Vec3 {
         map.harmonics.iter().zip(basis(normal)).map(|(sum, weight)| *sum * weight).sum()
     }
 
     #[test]
     fn un_ciel_uniforme_eclaire_uniformement() {
-        let map = SkyMap::new(&Sky::Plain { color: Vec3::ONE }, Vec3::Y);
+        let map = under(&Sky::Plain { color: Vec3::ONE }, Vec3::Y);
         for normal in [Vec3::X, Vec3::Y, Vec3::NEG_Y, Vec3::new(0.6, 0.0, 0.8)] {
             assert!(irradiance(&map, normal).distance(Vec3::ONE) < 0.02, "{normal}");
         }
@@ -377,19 +451,21 @@ mod tests {
     fn le_ciel_est_bleu_a_midi_et_rouge_au_couchant() {
         let sky = Sky::Atmosphere { haze: 1.0, ground: Vec3::splat(0.3) };
         let at = |map: &SkyMap, direction: Vec3| sample(&map.levels[0], direction);
-        let noon = SkyMap::new(&sky, Vec3::new(0.3, 0.9, 0.1).normalize());
+        let high = Vec3::new(0.3, 0.9, 0.1).normalize();
+        let noon = under(&sky, high);
         let zenith = at(&noon, Vec3::new(-0.3, 0.9, 0.0).normalize());
         assert!(zenith.z > zenith.x * 2.0, "{zenith}");
         assert!((0.03..0.6).contains(&zenith.z), "{zenith}");
-        assert!(noon.sunlight.min_element() > 0.6);
+        assert!(sunlight(&sky, high).min_element() > 0.6);
 
         let west = Vec3::new(1.0, 0.03, 0.0).normalize();
-        let dusk = SkyMap::new(&sky, west);
+        let dusk = under(&sky, west);
         let glow = at(&dusk, Vec3::new(1.0, 0.06, 0.05).normalize());
         assert!(glow.x > glow.z * 1.5, "{glow}");
-        assert!(dusk.sunlight.x > dusk.sunlight.z * 4.0, "{}", dusk.sunlight);
+        let red = sunlight(&sky, west);
+        assert!(red.x > red.z * 4.0, "{red}");
 
-        let night = SkyMap::new(&sky, Vec3::new(0.5, -0.5, 0.0).normalize());
+        let night = under(&sky, Vec3::new(0.5, -0.5, 0.0).normalize());
         assert!(irradiance(&night, Vec3::Y).max_element() < 1.0e-3);
         for texel in noon.levels.iter().chain(&night.levels).flatten() {
             assert!(texel.is_finite() && texel.min_element() >= 0.0);
@@ -399,7 +475,7 @@ mod tests {
     #[test]
     fn une_surface_rugueuse_reflete_un_horizon_flou() {
         let sky = Sky::Gradient { top: Vec3::ONE, horizon: Vec3::ONE, bottom: Vec3::ZERO };
-        let map = SkyMap::new(&sky, Vec3::Y);
+        let map = under(&sky, Vec3::Y);
         let step = |level: usize| {
             let width = WIDTH >> level;
             let column = |row: usize| map.levels[level][row * width].x;

@@ -14,6 +14,7 @@ categories.workspace = true
 dot-audio.workspace = true
 dot-core.workspace = true
 dot-format.workspace = true
+dot-nature.workspace = true
 dot-physics.workspace = true
 dot-render.workspace = true
 gilrs = { workspace = true, optional = true }

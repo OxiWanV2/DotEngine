@@ -200,6 +200,7 @@ pub(crate) fn decode_materials(input: &mut Decoder) -> Result<Vec<Material>> {
         let facing = match input.u8()? {
             0 => Facing::Surface,
             1 => Facing::Camera,
+            2 => Facing::Upright,
             _ => return Err(FormatError::Corrupt("orientation inconnue")),
         };
         let motion = match input.u8()? {

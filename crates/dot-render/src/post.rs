@@ -6,7 +6,7 @@ use crate::bloom::Bloom;
 use crate::environment::Ambiance;
 use crate::gpu::Gpu;
 use crate::profile::Recorder;
-use crate::raster::{DISTANCE, ViewBuffers};
+use crate::raster::{DISTANCE, MOTION, ViewBuffers};
 use crate::renderer::Smoothing;
 use crate::scene::Grade;
 use crate::screen::ScreenPass;
@@ -117,12 +117,15 @@ impl Post {
                     SURFACE,
                     AMBIANCE,
                     include_str!("shaders/light.wgsl"),
+                    MOTION,
+                    include_str!("shaders/mirror.wgsl"),
                     TONE,
+                    include_str!("shaders/night.wgsl"),
                     include_str!("shaders/shade.wgsl"),
                 ],
                 &[
                     Uniform, Texel, Integer, Texel, Texel, Texel, Uniform, Read, Filtered, Sampler,
-                    DepthArray, Comparison, Texel, Uniform,
+                    DepthArray, Comparison, Texel, Uniform, Filtered,
                 ],
                 &[HDR],
             ),
@@ -182,7 +185,7 @@ impl Post {
     ) {
         let flag = |condition, bit| if condition { bit } else { 0 };
         let uniform = GradeUniform {
-            exposure: grade.exposure,
+            exposure: grade.exposure * ambiance.darkness.powf(grade.adaptation.clamp(0.0, 1.0)),
             contrast: grade.contrast,
             saturation: grade.saturation,
             flags: flag(grade.tone, GRADE_TONE) | flag(self.encode, GRADE_ENCODE),
@@ -206,6 +209,7 @@ impl Post {
             BindingResource::Sampler(&shadows.sampler),
             bind::view(&targets.occlusion),
             self.grade_uniform.as_entire_binding(),
+            bind::view(&targets.history.images[targets.history.latest]),
         ];
         self.occlusion.run(recorder, &resources[..7], &[&targets.occlusion]);
         self.shade.run(recorder, &resources, &[&targets.light]);

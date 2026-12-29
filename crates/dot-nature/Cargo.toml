@@ -1,0 +1,21 @@
+[package]
+name = "dot-nature"
+description = "Paysages de DotEngine : relief, végétation, rochers et nuages fabriqués en points"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+dot-core.workspace = true
+dot-format.workspace = true
+dot-material.workspace = true
+glam.workspace = true
+rayon.workspace = true
+
+[lints]
+workspace = true

@@ -39,6 +39,9 @@ pub enum Facing {
     #[default]
     Surface = 0,
     Camera = 1,
+    /// Debout dans le modèle, mais tourné vers l'observateur : herbe, roseaux, flammes. Sa normale
+    /// ne sert qu'à la lumière.
+    Upright = 2,
 }
 
 #[repr(u8)]

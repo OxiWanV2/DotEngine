@@ -18,7 +18,8 @@ const SPLITS: [f32; CASCADES] = [0.06, 0.2, 0.5, 1.0];
 /// Les tranches lointaines changent peu : elles ne sont pas redessinées à chaque image.
 const PERIODS: [u32; CASCADES] = [1, 1, 2, 4];
 const PHASES: [u32; CASCADES] = [0, 0, 0, 1];
-const SPACING: f32 = 1.5;
+/// Écart visé entre deux points, en texels.
+const SPACING: f32 = 2.0;
 
 /// Volume d'ombre d'une tranche du champ de vision, fixe dans le monde une fois dessiné.
 #[derive(Clone, Copy, Debug)]
@@ -107,7 +108,7 @@ impl Shadows {
             self.cascades = [None; CASCADES];
             return;
         }
-        let rotation = look_rotation(-scene.environment.sun_direction());
+        let rotation = look_rotation(-scene.environment.beam().direction);
         for index in 0..CASCADES {
             let known = self.cascades[index].is_some_and(|c| c.rotation.dot(rotation) > 0.999_999);
             if known && self.turn % PERIODS[index] != PHASES[index] {
@@ -117,7 +118,8 @@ impl Shadows {
             let end = SPLITS[index] * distance;
             let cascade = place(&scene.camera, size, rotation, (start, end), self.side);
             let uniform = cascade.uniform(self.side, scene.time, self.turn);
-            let lens = Lens::new(&uniform, cascade.origin, cascade.origin).without_near_plane();
+            let uniform = uniform.blow(&scene.environment.wind, cascade.origin);
+            let lens = Lens::new(&uniform, cascade.origin, cascade.origin).casting();
             let selection = Selection::new(library, &scene.instances, &lens);
             let loose: Vec<_> =
                 scene.dots.iter().map(|dot| pack_loose(dot, cascade.origin)).collect();
@@ -230,7 +232,10 @@ impl Cascade {
             jitter: Vec2::ZERO,
             past_jitter: Vec2::ZERO,
             detail: 0.0,
-            unused: [0.0; 7],
+            agitation: 0.0,
+            wind: Vec2::ZERO,
+            anchor: Vec3::ZERO,
+            unused: 0.0,
         }
     }
 }

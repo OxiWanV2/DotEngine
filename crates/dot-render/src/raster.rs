@@ -14,6 +14,7 @@ use crate::view::ViewUniform;
 pub(crate) const SCENE: &str = include_str!("shaders/scene.wgsl");
 pub(crate) const DOTS: &str = include_str!("shaders/dots.wgsl");
 pub(crate) const HIDDEN: &str = include_str!("shaders/hidden.wgsl");
+pub(crate) const MOTION: &str = include_str!("shaders/motion.wgsl");
 /// Début des arguments de chaque appel indirect.
 const DRAW_QUADS: u64 = 16;
 const DRAW_CUBES: u64 = 32;
@@ -195,8 +196,11 @@ impl Raster {
         let arguments =
             bind::shader(device, "arguments", &[include_str!("shaders/arguments.wgsl")]);
         let classify = detail::shader(gpu, &dot_material::wgsl_translation(std::iter::empty()));
-        let splat =
-            bind::shader(device, "points", &[SCENE, DOTS, include_str!("shaders/splat.wgsl")]);
+        let splat = bind::shader(
+            device,
+            "points",
+            &[SCENE, MOTION, DOTS, include_str!("shaders/splat.wgsl")],
+        );
 
         let sort_groups = [&world_layout, &view_layout, &sort_layout];
         let targets = [ALBEDO, NORMAL, SURFACE, VELOCITY, DISTANCE].map(bind::opaque);

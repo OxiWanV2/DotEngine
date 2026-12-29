@@ -7,7 +7,7 @@ struct Cascade {
 }
 
 struct Ambiance {
-    // Direction du soleil, puis cosinus de son rayon apparent.
+    // Astre qui éclaire, soleil ou lune, puis cosinus de son rayon apparent.
     sun: vec4f,
     // Couleur au niveau du sol, puis tangente du rayon apparent.
     sun_color: vec4f,
@@ -20,6 +20,12 @@ struct Ambiance {
     flags: u32,
     sky_gain: f32,
     radius: f32,
+    // Soleil et lune tels qu'on les voit dans le ciel.
+    day: vec4f,
+    day_color: vec4f,
+    moon: vec4f,
+    // Luminance du disque, puis éclat des étoiles.
+    moon_color: vec4f,
 }
 
 const PLAIN_SKY = 1u;

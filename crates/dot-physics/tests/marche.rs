@@ -181,6 +181,22 @@ fn un_saut_atteint_la_hauteur_demandee_et_s_arrete_au_plafond() {
 }
 
 #[test]
+fn une_vitesse_vers_le_haut_decolle_un_corps_pose() {
+    for (name, shape, place) in floors() {
+        let mut space = Space::default();
+        space.add(Collider::new(shape, place));
+        let mut walker = Walker::at(DVec3::ZERO);
+        walk(&mut walker, &mut space, Vec3::ZERO, 0.1);
+        assert!(walker.is_grounded(), "{name}");
+        walker.gravity = 0.0;
+        walker.velocity.y = 0.5;
+        walk(&mut walker, &mut space, Vec3::X, 1.0);
+        assert!(!walker.is_grounded(), "{name}");
+        assert!((walker.position.y - 0.5).abs() < 0.02, "{name} : {}", walker.position);
+    }
+}
+
+#[test]
 fn une_plateforme_emporte_ce_qu_elle_porte() {
     let mut space = Space::default();
     let shape = Shape::cuboid(Vec3::new(4.0, 0.4, 4.0));

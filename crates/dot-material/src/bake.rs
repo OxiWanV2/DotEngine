@@ -32,13 +32,15 @@ pub struct Baked {
 /// matière qui se ressemblent partagent une surface.
 const LIGHT_LEVELS: [f32; 5] = [31.0, 15.0, 7.0, 3.0, 1.0];
 const EMISSION_OCTAVES: f32 = 14.0;
+/// Points traités à la fois par [`flatten`].
+const TOGETHER: usize = 8;
 const CURVATURE_REACH: f32 = 3.0;
 const CURVATURE_NEIGHBOURS: usize = 32;
 /// Au-delà, le bord d'un relief abrupt baverait sur ce qui l'entoure.
 const MAX_STRETCH: f32 = 1.6;
-/// Prises autour du centre d'un point.
-const AROUND: [Vec2; 3] =
-    [Vec2::new(1.0, 0.0), Vec2::new(-0.5, 0.866_025_4), Vec2::new(-0.5, -0.866_025_4)];
+/// Prises dans un point : son centre, puis trois autour.
+const AROUND: [Vec2; 4] =
+    [Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(-0.5, 0.866_025_4), Vec2::new(-0.5, -0.866_025_4)];
 
 struct Surfaced {
     dot: Dot,
@@ -128,6 +130,45 @@ pub fn bake(model: &Model) -> Result<Option<Baked>, MaterialError> {
     Ok(Some(Baked { model: baked, rules, rule_of, origins }))
 }
 
+/// Applique les règles une fois pour toutes à un modèle qui ne sera jamais vu de près : une seule
+/// prise par point, sans relief. Le modèle obtenu n'a plus de règles.
+pub fn flatten(mut model: Model) -> Result<Model, MaterialError> {
+    let seeds = seeds(model.tree.as_ref(), model.dots.len());
+    let mut members: Vec<Vec<u32>> = vec![Vec::new(); model.materials.len()];
+    for (index, dot) in model.dots.iter().enumerate() {
+        members[usize::from(dot.material)].push(index as u32);
+    }
+    let mut lights = vec![[0.0; 4]; model.dots.len()];
+    for (material, members) in model.materials.iter().zip(&members) {
+        let light =
+            [material.roughness, material.metallic, material.emission, material.translucency];
+        members.iter().for_each(|index| lights[*index as usize] = light);
+        let Some(source) = &material.rule else { continue };
+        let program = Program::compile(source, &material.into())
+            .map_err(|error| MaterialError { material: material.name.clone(), error })?;
+        for group in members.chunks(TOGETHER) {
+            // Le dernier groupe se complète avec des points déjà faits, sans effet sur eux.
+            let sites: [Site; TOGETHER] = std::array::from_fn(|place| {
+                let index = group.get(place).unwrap_or(&group[0]);
+                site(&model.dots[*index as usize], unit(seeds[*index as usize]))
+            });
+            for (index, painted) in group.iter().zip(program.paint_many(&sites)) {
+                let (index, random) = (*index as usize, unit(seeds[*index as usize]));
+                let dot = &mut model.dots[index];
+                dot.color = painted.tint(random, dot.color[3]);
+                dot.size = (dot.size * painted.size).min(MAX_DOT_SIZE);
+                lights[index] = painted.light();
+            }
+        }
+    }
+    let rule_of = vec![None; model.materials.len()];
+    let painted = std::mem::take(&mut model.dots).into_iter().zip(lights);
+    let painted = painted.map(|(dot, light)| Surfaced { dot, light, origin: Origin::default() });
+    share_surfaces(&mut model, painted.collect(), &rule_of);
+    model.materials.iter_mut().for_each(|material| material.rule = None);
+    Ok(model)
+}
+
 /// Tirage de chaque point. Une fois la hiérarchie construite, le GPU sait le retrouver.
 fn seeds(tree: Option<&Tree>, count: usize) -> Vec<u32> {
     let nodes = tree.map(|tree| tree.nodes.as_slice()).unwrap_or_default();
@@ -150,50 +191,68 @@ fn without_dots(model: &Model) -> Model {
     }
 }
 
-fn apply(dot: &Dot, rule: &Rule, random: f32, curvature: f32) -> Surfaced {
-    let [red, green, blue, alpha] = dot.color;
-    let normal = dot.normal().map(Vec3::from);
-    let site = Site {
+fn site(dot: &Dot, random: f32) -> Site {
+    let [red, green, blue, _] = dot.color;
+    Site {
         position: dot.position.into(),
-        normal: normal.unwrap_or(Vec3::Y),
+        normal: dot.normal().map_or(Vec3::Y, Vec3::from),
         base: Vec3::new(red.into(), green.into(), blue.into()) / 255.0,
         random,
-        curvature,
+        curvature: 0.0,
         piece: random,
         spot: Vec3::ZERO,
-    };
-    let mut taken = [rule.program.paint(&site); 1 + AROUND.len()];
-    let mut slope = Vec3::ZERO;
-    if let Some(normal) = normal {
-        // Un point représente un morceau de surface. Sans moyenne, les détails plus fins que
-        // l'écart entre points deviendraient du bruit.
-        let reach = dot.size / COVER * 0.5;
-        let (across, along) = normal.any_orthonormal_pair();
-        for (spot, taken) in AROUND.iter().zip(&mut taken[1..]) {
-            let axis = across * spot.x + along * spot.y;
-            *taken = rule.program.paint(&Site { position: site.position + axis * reach, ..site });
-            slope += axis * taken.height * 2.0 / (3.0 * reach);
-        }
     }
-    let Painted { color, height, size, density, roughness, metallic, emission, translucency } =
-        average(&taken);
+}
+
+impl Painted {
+    /// Couleur d'un point. Un point écarté garde sa place dans la hiérarchie mais ne s'affiche
+    /// pas.
+    fn tint(&self, random: f32, alpha: u8) -> [u8; 4] {
+        let [red, green, blue] = (self.color * 255.0).round().to_array().map(|part| part as u8);
+        let is_shown = self.density >= 1.0 || random < self.density;
+        [red, green, blue, if is_shown { alpha } else { 0 }]
+    }
+
+    fn light(&self) -> [f32; 4] {
+        [self.roughness, self.metallic, self.emission, self.translucency]
+    }
+}
+
+fn apply(dot: &Dot, rule: &Rule, random: f32, curvature: f32) -> Surfaced {
+    let normal = dot.normal().map(Vec3::from);
+    let site = Site { curvature, ..site(dot, random) };
+    let mut slope = Vec3::ZERO;
+    let painted = match normal {
+        None => rule.program.paint(&site),
+        Some(normal) => {
+            // Un point représente un morceau de surface. Sans moyenne, les détails plus fins que
+            // l'écart entre points deviendraient du bruit.
+            let reach = dot.size / COVER * 0.5;
+            let (across, along) = normal.any_orthonormal_pair();
+            let axes = AROUND.map(|spot| across * spot.x + along * spot.y);
+            let taken = rule.program.paint_many(
+                &axes.map(|axis| Site { position: site.position + axis * reach, ..site }),
+            );
+            for (axis, taken) in axes.iter().zip(&taken) {
+                slope += *axis * taken.height * 2.0 / (3.0 * reach);
+            }
+            average(&taken)
+        }
+    };
 
     let mut result = *dot;
-    let [red, green, blue] = (color * 255.0).round().to_array().map(|v| v as u8);
-    // Un point écarté garde sa place dans la hiérarchie mais ne s'affiche pas.
-    let shown = density >= 1.0 || random < density;
-    result.color = [red, green, blue, if shown { alpha } else { 0 }];
-    result.size = dot.size * size;
+    result.color = painted.tint(random, dot.color[3]);
+    result.size = dot.size * painted.size;
     let mut origin = Origin { curvature, ..Origin::default() };
     if let Some(normal) = normal.filter(|_| rule.relief > 0.0) {
-        result.position = (site.position + normal * height).into();
+        result.position = (site.position + normal * painted.height).into();
         result = result.with_normal((normal - slope).normalize_or(normal).into());
-        origin.height = height / rule.relief;
+        origin.height = painted.height / rule.relief;
         // Vu de face, un point penché ne couvre plus l'écart jusqu'à ses voisins.
         result.size *= (1.0 + slope.length_squared()).sqrt().min(MAX_STRETCH);
     }
     result.size = result.size.min(MAX_DOT_SIZE);
-    Surfaced { dot: result, light: [roughness, metallic, emission, translucency], origin }
+    Surfaced { dot: result, light: painted.light(), origin }
 }
 
 fn average(taken: &[Painted]) -> Painted {

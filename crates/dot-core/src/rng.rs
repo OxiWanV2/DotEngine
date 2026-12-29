@@ -48,12 +48,14 @@ impl Rng {
 }
 
 /// Hachage d'un entier, reproduit à l'identique dans les shaders.
+#[inline]
 pub fn hash(value: u32) -> u32 {
     let state = value.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
     let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
     (word >> 22) ^ word
 }
 
+#[inline]
 pub fn unit(value: u32) -> f32 {
     (value >> 8) as f32 / 16_777_216.0
 }

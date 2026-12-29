@@ -94,6 +94,23 @@ fn read_origin(node: Node, offset: u32) -> Origin {
     return origin;
 }
 
+// Écart d'un point avec sa place au repos. `foot` est sa hauteur au-dessus de l'origine de son
+// modèle : le pied reste en place, et le balancement est entier à partir d'une unité.
+fn displacement(surface: Surface, position: vec3f, normal: vec3f, foot: f32, time: f32) -> vec3f {
+    if (surface.flags & (SWAYS | WAVES)) == 0u || surface.strength <= 0.0 {
+        return vec3f(0.0);
+    }
+    let place = position + view.anchor;
+    if (surface.flags & WAVES) != 0u {
+        return normal * swell(place.xz, time) * surface.strength;
+    }
+    if (surface.flags & UPRIGHT) != 0u {
+        // Un point debout se plie au lieu de glisser : voir `quad_corner`.
+        return vec3f(0.0);
+    }
+    return sway(place, time) * surface.strength * clamp(foot, 0.0, 1.0);
+}
+
 fn fetch(id: u32) -> Dot {
     if (id & LOOSE) != 0u {
         return fetch_loose(id & ~LOOSE);
@@ -111,8 +128,8 @@ fn fetch(id: u32) -> Dot {
     var found: Dot;
     found.surface = instance.surfaces + (c >> 24u);
     let surface = surfaces[found.surface];
-    found.position = move_point(instance.now, local_position(node, a, b));
-
+    let place = local_position(node, a, b);
+    found.position = move_point(instance.now, place);
     let size = unpack_size(b >> 8u & 255u);
     let exact = select(size, surface.size, min(surface.size, size) > 0.0);
     let ratio = pixels_per_unit(found.position);
@@ -137,6 +154,8 @@ fn fetch(id: u32) -> Dot {
     if found.has_normal {
         found.normal = normalize(turn(instance.now, unpack_normal(b >> 16u)));
     }
+    let foot = place.y * instance.scale;
+    found.position += displacement(surface, found.position, found.normal, foot, view.time);
     let scale = 1.0 / instance.scale;
     found.axes = mat3x3f(
         turn(instance.now, vec3f(scale, 0.0, 0.0)),
@@ -172,8 +191,17 @@ fn past_position(id: u32) -> vec3f {
     let draw = draws[batch.draw];
     let node = nodes[draw.node];
     let index = node.first + batch.first + id % BATCH_DOTS;
-    let place = local_position(node, points[index * 3u], points[index * 3u + 1u]);
-    return move_point(instances[draw.instance].past, place);
+    let packed = points[index * 3u + 1u];
+    let place = local_position(node, points[index * 3u], packed);
+    let instance = instances[draw.instance];
+    let surface = surfaces[instance.surfaces + (points[index * 3u + 2u] >> 24u)];
+    let position = move_point(instance.past, place);
+    var normal = vec3f(0.0);
+    if (surface.flags & WAVES) != 0u && (packed >> 16u) != NO_NORMAL {
+        normal = normalize(turn(instance.past, unpack_normal(packed >> 16u)));
+    }
+    let foot = place.y * instance.scale;
+    return position + displacement(surface, position - view.shift, normal, foot, view.past_time);
 }
 
 fn dot_color(id: u32) -> vec3f {

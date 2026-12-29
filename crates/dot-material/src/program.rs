@@ -1,6 +1,9 @@
+use std::array::from_fn;
+
 use bytemuck::{Pod, Zeroable};
-use dot_core::noise;
+use dot_core::noise::{self, Wide};
 use glam::Vec3;
+use pulp::Arch;
 
 pub const REGISTERS: usize = 32;
 pub const MAX_INSTRUCTIONS: usize = 256;
@@ -67,56 +70,84 @@ impl Op {
         }
     }
 
-    pub fn apply(self, [a, b, c]: [Vec3; 3], extra: u8) -> Vec3 {
+    /// Applique l'opération à une seule prise.
+    pub fn apply(self, args: [Vec3; 3], extra: u8) -> Vec3 {
+        let [a, b, c] = args.map(|arg| arg.to_array().map(|part| [part]));
+        Vec3::from_array(self.apply_wide::<1>([&a, &b, &c], extra).map(|[part]| part))
+    }
+
+    /// Applique l'opération à plusieurs prises à la fois.
+    #[inline(always)]
+    fn apply_wide<const N: usize>(self, [a, b, c]: [&Wide<N>; 3], extra: u8) -> Wide<N> {
         match self {
-            Op::Constant | Op::Output => a,
-            Op::Pick => Vec3::splat(a[usize::from(extra).min(2)]),
-            Op::Join => Vec3::new(a.x, b.x, c.x),
-            Op::Add => a + b,
-            Op::Sub => a - b,
-            Op::Mul => a * b,
-            Op::Div => a / nonzero(b),
-            Op::Min => a.min(b),
-            Op::Max => a.max(b),
-            Op::Pow => Vec3::from_array([0, 1, 2].map(|i| a[i].max(1.0e-6).powf(b[i]))),
-            Op::Step => Vec3::select(b.cmpge(a), Vec3::ONE, Vec3::ZERO),
-            Op::Mod => {
+            Op::Constant | Op::Output => *a,
+            Op::Pick => [a[usize::from(extra).min(2)]; 3],
+            Op::Join => [a[0], b[1], c[2]],
+            Op::Add => each(|x, i| a[x][i] + b[x][i]),
+            Op::Sub => each(|x, i| a[x][i] - b[x][i]),
+            Op::Mul => each(|x, i| a[x][i] * b[x][i]),
+            Op::Div => each(|x, i| a[x][i] / nonzero(b[x][i])),
+            Op::Min => each(|x, i| a[x][i].min(b[x][i])),
+            Op::Max => each(|x, i| a[x][i].max(b[x][i])),
+            Op::Pow => each(|x, i| a[x][i].max(1.0e-6).powf(b[x][i])),
+            Op::Step => each(|x, i| if b[x][i] >= a[x][i] { 1.0 } else { 0.0 }),
+            Op::Mod => each(|x, i| {
                 // Pour un très grand `a`, l'arrondi seul dépasserait le diviseur.
-                let (b, reach) = (nonzero(b), nonzero(b).abs());
-                (a - b * (a / b).floor()).clamp(-reach, reach)
-            }
-            Op::Abs => a.abs(),
-            Op::Floor => a.floor(),
-            Op::Fract => a - a.floor(),
-            Op::Sqrt => a.max(Vec3::ZERO).map(f32::sqrt),
-            Op::Sin => a.map(f32::sin),
-            Op::Cos => a.map(f32::cos),
-            Op::Mix => a + (b - a) * c,
-            Op::Smoothstep => {
-                let t = ((c - a) / nonzero(b - a)).clamp(Vec3::ZERO, Vec3::ONE);
+                let (a, b) = (a[x][i], nonzero(b[x][i]));
+                (a - b * (a / b).floor()).max(-b.abs()).min(b.abs())
+            }),
+            Op::Abs => each(|x, i| a[x][i].abs()),
+            Op::Floor => each(|x, i| a[x][i].floor()),
+            Op::Fract => each(|x, i| a[x][i] - a[x][i].floor()),
+            Op::Sqrt => each(|x, i| a[x][i].max(0.0).sqrt()),
+            Op::Sin => each(|x, i| a[x][i].sin()),
+            Op::Cos => each(|x, i| a[x][i].cos()),
+            Op::Mix => each(|x, i| a[x][i] + (b[x][i] - a[x][i]) * c[x][i]),
+            Op::Smoothstep => each(|x, i| {
+                let t = (c[x][i] - a[x][i]) / nonzero(b[x][i] - a[x][i]);
+                let t = saturate(t);
                 t * t * (3.0 - 2.0 * t)
+            }),
+            Op::Dot => [dot(a, b); 3],
+            Op::Length => [dot(a, a).map(f32::sqrt); 3],
+            Op::Normalize => {
+                let length = dot(a, a).map(|square| square.sqrt().max(1.0e-6));
+                each(|x, i| a[x][i] / length[i])
             }
-            Op::Dot => Vec3::splat(a.dot(b)),
-            Op::Length => Vec3::splat(a.length()),
-            Op::Normalize => a / a.length().max(1.0e-6),
             Op::Noise => {
-                let value = noise::fbm(a, extra.into(), 0);
-                Vec3::splat((0.5 + NOISE_GAIN * value).clamp(0.0, 1.0))
+                let value = noise::fbm_wide(a, extra.into(), 0);
+                [value.map(|value| saturate(0.5 + NOISE_GAIN * value)); 3]
             }
-            Op::Ridges => Vec3::splat(noise::ridges(a, extra.into(), 0)),
+            Op::Ridges => [noise::ridges_wide(a, extra.into(), 0); 3],
             Op::Cells => {
-                let (first, second, identity) = noise::cells(a, 0);
-                Vec3::new(first, second - first, identity)
+                let [first, second, identity] = noise::cells_wide(a, 0);
+                [first, from_fn(|i| second[i] - first[i]), identity]
             }
-            Op::Turbulence => {
-                Vec3::new(noise::noise(a, 11), noise::noise(a, 23), noise::noise(a, 37))
-            }
+            Op::Turbulence => [11, 23, 37].map(|seed| noise::noise_wide(a, seed)),
         }
     }
 }
 
-fn nonzero(v: Vec3) -> Vec3 {
-    v.map(|x| if x.abs() < 1.0e-6 { 1.0e-6f32.copysign(x) } else { x })
+#[inline(always)]
+fn each<const N: usize>(value: impl Fn(usize, usize) -> f32) -> Wide<N> {
+    from_fn(|axis| from_fn(|lane| value(axis, lane)))
+}
+
+#[inline(always)]
+fn dot<const N: usize>(a: &Wide<N>, b: &Wide<N>) -> [f32; N] {
+    from_fn(|i| a[0][i] * b[0][i] + a[1][i] * b[1][i] + a[2][i] * b[2][i])
+}
+
+/// Ramène entre 0 et 1, et un NaN à zéro, ce que `clamp` ne ferait pas.
+#[allow(clippy::manual_clamp)]
+#[inline(always)]
+fn saturate(x: f32) -> f32 {
+    x.max(0.0).min(1.0)
+}
+
+#[inline(always)]
+fn nonzero(x: f32) -> f32 {
+    if x.abs() < 1.0e-6 { 1.0e-6f32.copysign(x) } else { x }
 }
 
 /// Instruction telle que le GPU la lit. Le premier mot porte l'opération, le registre de
@@ -125,7 +156,7 @@ fn nonzero(v: Vec3) -> Vec3 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct Instruction(pub [u32; 4]);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Decoded {
     pub op: Op,
     pub target: usize,
@@ -233,24 +264,30 @@ impl Program {
     }
 
     pub fn paint(&self, site: &Site) -> Painted {
-        let [color, shape, light, last] = execute(&self.full, site);
+        let [painted] = self.paint_many(&[*site]);
+        painted
+    }
+
+    /// Évalue plusieurs prises à la fois, bien plus vite que l'une après l'autre.
+    pub fn paint_many<const N: usize>(&self, sites: &[Site; N]) -> [Painted; N] {
+        let [color, shape, light, last] = execute(&self.full, sites);
         let tidy = |value: f32, low: f32, high: f32| {
             if value.is_finite() { value.clamp(low, high) } else { low.max(0.0) }
         };
-        Painted {
-            color: color.map(|v| tidy(v, 0.0, 1.0)),
-            height: tidy(shape.x, -MAX_HEIGHT, MAX_HEIGHT),
-            size: tidy(shape.y, 0.05, 8.0),
-            density: tidy(shape.z, 0.0, 1.0),
-            roughness: tidy(light.x, 0.0, 1.0),
-            metallic: tidy(light.y, 0.0, 1.0),
-            emission: tidy(light.z, 0.0, MAX_EMISSION),
-            translucency: tidy(last.x, 0.0, 1.0),
-        }
+        from_fn(|i| Painted {
+            color: Vec3::from_array(color.map(|part| tidy(part[i], 0.0, 1.0))),
+            height: tidy(shape[0][i], -MAX_HEIGHT, MAX_HEIGHT),
+            size: tidy(shape[1][i], 0.05, 8.0),
+            density: tidy(shape[2][i], 0.0, 1.0),
+            roughness: tidy(light[0][i], 0.0, 1.0),
+            metallic: tidy(light[1][i], 0.0, 1.0),
+            emission: tidy(light[2][i], 0.0, MAX_EMISSION),
+            translucency: tidy(last[0][i], 0.0, 1.0),
+        })
     }
 
     pub fn height(&self, site: &Site) -> f32 {
-        let height = execute(&self.relief, site)[1].x;
+        let height = execute(&self.relief, &[*site])[1][0][0];
         if height.is_finite() { height.clamp(-MAX_HEIGHT, MAX_HEIGHT) } else { 0.0 }
     }
 }
@@ -258,21 +295,34 @@ impl Program {
 pub(crate) const MAX_HEIGHT: f32 = 1000.0;
 pub(crate) const MAX_EMISSION: f32 = 10_000.0;
 
-fn execute(code: &[Instruction], site: &Site) -> [Vec3; OUTPUTS] {
-    let mut registers = [Vec3::ZERO; REGISTERS];
-    registers[0] = site.position;
-    registers[1] = site.normal;
-    registers[2] = site.base;
-    registers[3] = Vec3::new(site.random, site.curvature, site.piece);
-    registers[4] = site.spot;
-    let mut outputs = [Vec3::ZERO; OUTPUTS];
+/// Exécute une règle avec les instructions vectorielles les plus larges du processeur.
+fn execute<const N: usize>(code: &[Instruction], sites: &[Site; N]) -> [Wide<N>; OUTPUTS] {
+    Arch::new().dispatch(
+        #[inline(always)]
+        || interpret(code, sites),
+    )
+}
+
+#[inline(always)]
+fn interpret<const N: usize>(code: &[Instruction], sites: &[Site; N]) -> [Wide<N>; OUTPUTS] {
+    let spread = |value: fn(&Site) -> Vec3| -> Wide<N> {
+        let values = sites.each_ref().map(value);
+        each(|axis, lane| values[lane][axis])
+    };
+    let mut registers = [[[0.0; N]; 3]; REGISTERS];
+    registers[0] = spread(|site| site.position);
+    registers[1] = spread(|site| site.normal);
+    registers[2] = spread(|site| site.base);
+    registers[3] = spread(|site| Vec3::new(site.random, site.curvature, site.piece));
+    registers[4] = spread(|site| site.spot);
+    let mut outputs = [[[0.0; N]; 3]; OUTPUTS];
     for instruction in code {
         let Decoded { op, target, args, extra, constant } = instruction.decode();
-        let args = args.map(|index| registers[index]);
+        let args = args.map(|index| &registers[index]);
         match op {
-            Op::Constant => registers[target] = constant,
-            Op::Output => outputs[target % OUTPUTS] = args[0],
-            _ => registers[target] = op.apply(args, extra),
+            Op::Constant => registers[target] = each(|axis, _| constant[axis]),
+            Op::Output => outputs[target % OUTPUTS] = *args[0],
+            _ => registers[target] = op.apply_wide(args, extra),
         }
     }
     outputs

@@ -2,12 +2,12 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use dot_core::pack::{PACKED_BYTES, PackedDot, SurfaceTable, pack_node, pack_origin};
+use dot_core::pack::{PACKED_BYTES, PackedDot, SurfaceKey, SurfaceTable, pack_node, pack_origin};
 use dot_core::pose::{pose_matrices, rest_joints};
 use dot_format::{
-    Dot, FIRST_CUSTOM_SHAPE, Facing, LOD_STEPS, Material, Model, Motion, Node, Shape,
+    CustomShape, Dot, FIRST_CUSTOM_SHAPE, Facing, LOD_STEPS, Material, Model, Motion, Node, Shape,
 };
-use dot_material::Baked;
+use dot_material::{Baked, Rule};
 use glam::{Affine3A, Vec3, Vec3A};
 
 use crate::gpu::{Gpu, Result};
@@ -25,9 +25,12 @@ const CUBE: u32 = 1 << 21;
 const SOFT: u32 = 1 << 22;
 const ROUND: u32 = 1 << 23;
 const WHOLE: u32 = 1 << 24;
+const UPRIGHT: u32 = 1 << 25;
 const PACKED_WORDS: u32 = PACKED_BYTES as u32 / 4;
 /// Rayon du disque de même surface que la silhouette moyenne d'un cube.
 const CUBE_EXTENT: f32 = 1.38;
+/// Plus grand écart d'un point que le vent ou la houle déplace, en amplitudes de sa matière.
+const FARTHEST: f32 = 2.5;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -87,6 +90,84 @@ pub(crate) struct ModelEntry {
     layers: Vec<u32>,
 }
 
+/// Modèle rangé et compressé, prêt à partir sur le GPU.
+///
+/// Sa préparation est la partie longue d'un chargement : elle se fait sur n'importe quel fil.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    packed: Vec<PackedDot>,
+    /// Le premier point de chaque nœud est compté depuis le début du modèle.
+    nodes: Vec<GpuNode>,
+    infos: Vec<NodeInfo>,
+    groups: Vec<(u16, Range<u32>)>,
+    rest: Vec<Affine3A>,
+    surfaces: Vec<SurfaceKey>,
+    materials: Vec<Material>,
+    shapes: Vec<CustomShape>,
+    rules: Vec<Rule>,
+    rule_of: Vec<Option<u16>>,
+    cell: Option<f32>,
+    dot_count: u32,
+}
+
+impl Prepared {
+    /// Construit la hiérarchie si elle manque, applique les règles des matières et compresse les
+    /// points.
+    pub fn new(model: &Model) -> Result<Self> {
+        let mut source = Cow::Borrowed(model);
+        if source.tree.is_none() {
+            dot_core::build_tree(source.to_mut());
+        }
+        let baked = dot_material::bake(&source)?;
+        Ok(Self::pack(&source, baked))
+    }
+
+    /// `source` est le modèle tel que l'auteur l'a fait, `baked` le même après ses règles.
+    fn pack(source: &Model, baked: Option<Baked>) -> Self {
+        let model = baked.as_ref().map_or(source, |baked| &baked.model);
+        let empty = Default::default();
+        let tree = model.tree.as_ref().unwrap_or(&empty);
+        let mut table = SurfaceTable::default();
+        let mut packed = Vec::with_capacity(model.dots.len());
+        let mut nodes = Vec::with_capacity(tree.nodes.len());
+        for (index, node) in tree.nodes.iter().enumerate() {
+            match &baked {
+                Some(baked) => {
+                    let is_root = index < tree.roots as usize;
+                    packed.extend(pack_ruled(node, is_root, &source.dots, baked, &mut table));
+                }
+                None => packed.extend(pack_node(node, &model.dots[node.dots()], &mut table)),
+            }
+            nodes.push(GpuNode {
+                low: node.min.into(),
+                size: node.size,
+                first: packed.len() as u32 - node.count,
+                spacing: node.spacing,
+                lod_step: node.lod_step,
+                finest: node.finest,
+            });
+        }
+        Self {
+            packed,
+            nodes,
+            infos: describe_nodes(source, baked.as_ref()),
+            groups: visible_roots(model),
+            rest: pose_matrices(&model.groups, &rest_joints(&model.groups)),
+            surfaces: table.keys().to_vec(),
+            materials: model.materials.clone(),
+            shapes: model.shapes.clone(),
+            cell: model.grid.map(|grid| grid.cell),
+            dot_count: model.dots.len() as u32,
+            rules: baked.as_ref().map(|baked| baked.rules.clone()).unwrap_or_default(),
+            rule_of: baked.map(|baked| baked.rule_of).unwrap_or_default(),
+        }
+    }
+
+    pub fn dot_count(&self) -> u32 {
+        self.dot_count
+    }
+}
+
 /// Modèles présents sur le GPU.
 #[derive(Debug)]
 pub(crate) struct Library {
@@ -123,13 +204,8 @@ impl Library {
             .sum()
     }
 
-    pub fn add(&mut self, gpu: &Gpu, model: &Model) -> Result<ModelId> {
-        let mut model = Cow::Borrowed(model);
-        if model.tree.is_none() {
-            dot_core::build_tree(model.to_mut());
-        }
-        let baked = dot_material::bake(&model)?;
-        let entry = self.upload(gpu, &model, baked.as_ref())?;
+    pub fn add(&mut self, gpu: &Gpu, prepared: &Prepared) -> Result<ModelId> {
+        let entry = self.upload(gpu, prepared)?;
         let free = self.entries.iter().position(|(_, entry)| entry.is_none());
         let index = free.unwrap_or_else(|| {
             self.entries.push((0, None));
@@ -155,83 +231,47 @@ impl Library {
         }
     }
 
-    /// `source` est le modèle tel que l'auteur l'a fait, `baked` le même après ses règles.
-    fn upload(&mut self, gpu: &Gpu, source: &Model, baked: Option<&Baked>) -> Result<ModelEntry> {
-        let model = baked.map_or(source, |baked| &baked.model);
-        let empty = Default::default();
-        let tree = model.tree.as_ref().unwrap_or(&empty);
-        let room = |node: &Node| node.count + baked.map_or(0, |_| origin_room(node.count));
-        let dots = self.points.reserve(gpu, tree.nodes.iter().map(room).sum())?;
-        let node_span = self.nodes.reserve(gpu, tree.nodes.len() as u32)?;
-
-        let mut table = SurfaceTable::default();
-        let mut packed = Vec::with_capacity(1 << 16);
-        let mut firsts = Vec::with_capacity(tree.nodes.len());
-        let mut written = dots.first;
-        for (index, node) in tree.nodes.iter().enumerate() {
-            firsts.push(written + packed.len() as u32 + room(node) - node.count);
-            match baked {
-                Some(baked) => {
-                    let is_root = index < tree.roots as usize;
-                    packed.extend(pack_ruled(node, is_root, &source.dots, baked, &mut table));
-                }
-                None => packed.extend(pack_node(node, &model.dots[node.dots()], &mut table)),
-            }
-            if packed.len() >= 1 << 20 {
-                self.points.write(gpu, written, &packed);
-                written += packed.len() as u32;
-                packed.clear();
-            }
-        }
-        self.points.write(gpu, written, &packed);
+    fn upload(&mut self, gpu: &Gpu, prepared: &Prepared) -> Result<ModelEntry> {
+        let dots = self.points.reserve(gpu, prepared.packed.len() as u32)?;
+        self.points.write(gpu, dots.first, &prepared.packed);
+        let node_span = self.nodes.reserve(gpu, prepared.nodes.len() as u32)?;
+        let nodes: Vec<GpuNode> = prepared
+            .nodes
+            .iter()
+            .map(|node| GpuNode { first: node.first + dots.first, ..*node })
+            .collect();
+        self.nodes.write(gpu, node_span.first, &nodes);
 
         let layers: Vec<u32> =
-            model.shapes.iter().map_while(|shape| self.shapes.add(gpu, &shape.field)).collect();
-        if layers.len() < model.shapes.len() {
+            prepared.shapes.iter().map_while(|shape| self.shapes.add(gpu, &shape.field)).collect();
+        if layers.len() < prepared.shapes.len() {
             log::warn!("trop de polices chargées : certaines seront remplacées par des ronds");
         }
-        let rules = baked.map_or(&[][..], |baked| &baked.rules);
         let places: Vec<RulePlace> =
-            rules.iter().map(|rule| self.rules.add(gpu, rule)).collect::<Result<_>>()?;
+            prepared.rules.iter().map(|rule| self.rules.add(gpu, rule)).collect::<Result<_>>()?;
         let place_of = |material: u8| {
-            let rule = baked.and_then(|baked| *baked.rule_of.get(usize::from(material))?);
+            let rule = prepared.rule_of.get(usize::from(material)).copied().flatten();
             rule.map_or_else(RulePlace::default, |rule| places[usize::from(rule)])
         };
-        let cell = model.grid.map(|grid| grid.cell);
-        let surfaces: Vec<GpuSurface> = table
-            .keys()
+        let surfaces: Vec<GpuSurface> = prepared
+            .surfaces
             .iter()
             .map(|key| {
-                let material = &model.materials[usize::from(key.material)];
-                let place = place_of(key.material);
+                let material = &prepared.materials[usize::from(key.material)];
+                let (cell, place) = (prepared.cell, place_of(key.material));
                 self.describe(material, key.shape, key.opacity(), &layers, cell, place)
             })
             .collect();
         let surface_span = self.surfaces.reserve(gpu, surfaces.len() as u32)?;
         self.surfaces.write(gpu, surface_span.first, &surfaces);
 
-        let nodes: Vec<GpuNode> = tree
-            .nodes
-            .iter()
-            .zip(&firsts)
-            .map(|(node, first)| GpuNode {
-                low: node.min.into(),
-                size: node.size,
-                first: *first,
-                spacing: node.spacing,
-                lod_step: node.lod_step,
-                finest: node.finest,
-            })
-            .collect();
-        self.nodes.write(gpu, node_span.first, &nodes);
-
         Ok(ModelEntry {
-            nodes: describe_nodes(source, baked),
+            nodes: prepared.infos.clone(),
             first_node: node_span.first,
-            groups: visible_roots(model),
-            rest: pose_matrices(&model.groups, &rest_joints(&model.groups)),
+            groups: prepared.groups.clone(),
+            rest: prepared.rest.clone(),
             first_surface: surface_span.first,
-            dot_count: model.dots.len() as u32,
+            dot_count: prepared.dot_count,
             dots,
             node_span,
             surface_span,
@@ -260,6 +300,7 @@ impl Library {
         let flags = layer
             | ((extent * 128.0).round() as u32).min(255) << 8
             | flag(material.facing == Facing::Camera, FACES_CAMERA)
+            | flag(material.facing == Facing::Upright, UPRIGHT)
             | flag(material.motion == Motion::Sway, SWAYS)
             | flag(material.motion == Motion::Wave, WAVES)
             | flag(material.lit, LIT)
@@ -339,9 +380,17 @@ fn describe_nodes(source: &Model, baked: Option<&Baked>) -> Vec<NodeInfo> {
     // De près, les détails d'un point débordent de son disque d'origine.
     let relief = baked.iter().flat_map(|baked| &baked.rules).map(|rule| rule.relief);
     let relief = relief.fold(0.0, f32::max);
-    let reach = |index: usize| match baked {
-        Some(baked) => source.dots[index].size.max(baked.model.dots[index].size) + relief,
-        None => source.dots[index].size * 0.5,
+    let drift = |index: usize| {
+        let material = &source.materials[usize::from(source.dots[index].material)];
+        let is_still = material.motion == Motion::Still;
+        if is_still { 0.0 } else { material.motion_strength * FARTHEST }
+    };
+    let reach = |index: usize| {
+        let still = match baked {
+            Some(baked) => source.dots[index].size.max(baked.model.dots[index].size) + relief,
+            None => source.dots[index].size * 0.5,
+        };
+        still + drift(index)
     };
     let mut nodes: Vec<NodeInfo> = tree
         .nodes

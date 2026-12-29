@@ -1,10 +1,12 @@
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{DVec3, Mat4, Vec2, Vec3, Vec4};
 
 use crate::camera::{Camera, Projection};
+use crate::environment::Wind;
 
 pub(crate) const VIEW_FLAT: u32 = 1;
 pub(crate) const VIEW_STOCHASTIC: u32 = 2;
+pub(crate) const VIEW_PAST: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -29,7 +31,10 @@ pub(crate) struct ViewUniform {
     pub jitter: Vec2,
     pub past_jitter: Vec2,
     pub detail: f32,
-    pub unused: [f32; 7],
+    pub agitation: f32,
+    pub wind: Vec2,
+    pub anchor: Vec3,
+    pub unused: f32,
 }
 
 /// Ce qu'il faut savoir de l'image en cours et de la précédente pour décrire une vue.
@@ -43,6 +48,8 @@ pub(crate) struct Moment {
 
 /// Les shaders calculent en simple précision : l'horloge y reboucle toutes les heures.
 const CLOCK_LOOP: f64 = 3600.0;
+/// Côté du carré au bout duquel le vent et les vagues se répètent, comme dans `motion.wgsl`.
+const PLACE_LOOP: f64 = 1024.0;
 
 impl ViewUniform {
     pub fn clock(time: f64) -> f32 {
@@ -81,8 +88,21 @@ impl ViewUniform {
             jitter: now.jitter,
             past_jitter: past.jitter,
             detail: 0.0,
-            unused: [0.0; 7],
+            agitation: 0.0,
+            wind: Vec2::ZERO,
+            anchor: Vec3::ZERO,
+            unused: 0.0,
         }
+    }
+
+    /// Fait souffler le vent dans cette vue, dont les positions sont relatives à `origin`.
+    pub fn blow(mut self, wind: &Wind, origin: DVec3) -> Self {
+        let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
+        let direction = Vec2::new(wind.direction.x, wind.direction.z).normalize_or_zero();
+        self.wind = direction * finite(wind.force).clamp(0.0, 4.0);
+        self.agitation = finite(wind.agitation).clamp(0.0, 4.0);
+        self.anchor = origin.map(|axis| axis.rem_euclid(PLACE_LOOP)).as_vec3();
+        self
     }
 }
 

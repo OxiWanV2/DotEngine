@@ -38,8 +38,16 @@ pub enum Side {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Control {
     Key(Key),
+    /// Touche désignée par ce qui est écrit dessus, en minuscule, quelle que soit sa place.
+    Letter(char),
     Button(Button),
     Pad(Pad),
+}
+
+impl From<char> for Control {
+    fn from(letter: char) -> Self {
+        Self::Letter(letter.to_lowercase().next().unwrap_or(letter))
+    }
 }
 
 impl From<Key> for Control {
@@ -326,6 +334,15 @@ mod tests {
         input.press(Key::ArrowUp);
         assert!(input.action("sauter").pressed && input.action("sauter").held);
         assert!(!input.action("inconnue").held);
+    }
+
+    #[test]
+    fn une_lettre_se_reconnait_quelle_que_soit_sa_casse() {
+        let mut input = Input::default();
+        input.press('M');
+        assert!(input.held('m') && input.pressed('M') && !input.held(Key::KeyM));
+        input.release('m');
+        assert!(!input.held('M'));
     }
 
     #[test]
