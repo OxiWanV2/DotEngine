@@ -163,3 +163,19 @@ fn un_relief_absurde_ne_fait_rien_deborder() {
     let land = Land::new(wild, vec![Material::new("terre")], |_| Soil::default());
     assert_sound(&land.tile(key(0, 0, 0)).ground, "relief absurde");
 }
+
+#[test]
+fn une_falaise_annonce_l_ecart_reel_de_ses_points() {
+    let slope = |steep: f64| {
+        let soil = |_: &dot_nature::Spot| Soil { material: 0, color: [90; 3], grass: 0.0 };
+        let land = Land::new(move |place| place.x * steep, vec![Material::new("roche")], soil);
+        land.tile(key(0, 0, 0)).ground
+    };
+    let (flat, cliff) = (slope(0.0), slope(3.0));
+    let nodes = |model: &Model| model.tree.clone().unwrap().nodes;
+    let stretch = 10f32.sqrt().sqrt();
+    for (flat, cliff) in nodes(&flat).iter().zip(nodes(&cliff)) {
+        assert!((cliff.spacing / flat.spacing / stretch - 1.0).abs() < 0.01);
+        assert!((cliff.finest / flat.finest / stretch - 1.0).abs() < 0.01);
+    }
+}

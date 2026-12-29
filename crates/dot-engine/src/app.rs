@@ -74,6 +74,7 @@ impl<G: Game> Live<G> {
         let screen = Screen::open(event_loop, config)?;
         let mut engine = Engine::new(&screen.gpu, screen.config.format, config);
         engine.window.size = screen.size();
+        engine.renderer.settings.gpu_budget = config.gpu_budget;
         #[cfg(feature = "audio")]
         {
             engine.audio = dot_audio::Audio::open();

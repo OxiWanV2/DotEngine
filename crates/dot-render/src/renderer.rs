@@ -3,6 +3,7 @@ use dot_format::{Material, Model, Shape};
 use glam::{DVec3, Vec2};
 
 use crate::environment::Ambiance;
+use crate::governor::Governor;
 use crate::gpu::{Gpu, Result};
 use crate::library::{Library, Prepared};
 use crate::openness::Openness;
@@ -32,10 +33,17 @@ pub enum Smoothing {
 pub struct Settings {
     /// Écart visé entre deux points voisins, en pixels.
     pub spacing: f32,
+    /// Temps de calcul visé sur le GPU pour chaque image, en millisecondes. Au-delà, les points
+    /// s'écartent et grossissent jusqu'à le tenir, puis se resserrent dès qu'il reste de la marge.
+    /// Zéro pour ne jamais y toucher et obtenir deux fois la même image.
+    pub gpu_budget: f32,
     /// Points dessinés au plus par image et par mode de tracé.
     pub max_visible: u32,
     /// Écarte les nœuds cachés derrière d'autres points.
     pub occlusion: bool,
+    /// Trace les points de la taille d'un pixel dans un shader de calcul, si le GPU sait le faire.
+    /// L'image est la même, plus vite. Fixé à la création.
+    pub compute_raster: bool,
     /// Écart visé entre les points de détail générés de près, en pixels. Zéro les désactive.
     pub detail: f32,
     /// Points de détail affichés au plus par image. Leur mémoire est réservée d'avance.
@@ -56,8 +64,10 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             spacing: 1.0,
+            gpu_budget: 0.0,
             max_visible: 6_000_000,
             occlusion: true,
+            compute_raster: true,
             detail: 2.5,
             max_detail: 1 << 20,
             detail_budget: 1 << 17,
@@ -79,10 +89,14 @@ pub struct Stats {
     pub nodes: u32,
     /// Points réellement dessinés, détails compris.
     pub drawn: u32,
+    /// Parmi eux, ceux que `Settings::compute_raster` a tracés par calcul.
+    pub computed: u32,
     /// Points de détail tirés des règles de matière.
     pub detail: u32,
     /// Points dont les détails ne sont pas encore prêts.
     pub missing: u32,
+    /// Écart ajouté entre les points pour tenir `Settings::gpu_budget`, un s'il est à l'aise.
+    pub ease: f32,
     /// Durée de chaque passe sur le GPU, en millisecondes.
     pub passes: Vec<(&'static str, f32)>,
 }
@@ -95,6 +109,7 @@ impl Stats {
     fn update(&mut self, profiler: &Profiler) {
         let tally = profiler.tally();
         self.drawn = tally.drawn;
+        self.computed = tally.computed;
         self.detail = tally.detail;
         self.missing = tally.missing;
         self.passes.clear();
@@ -117,6 +132,7 @@ pub struct Renderer {
     shadows: Shadows,
     overlay: Overlay,
     profiler: Profiler,
+    governor: Governor,
     past: Option<Moment>,
     frame: u32,
     stats: Stats,
@@ -135,6 +151,7 @@ impl Renderer {
             shadows: Shadows::new(gpu, settings.shadow_size),
             overlay: Overlay::new(gpu, format),
             profiler: Profiler::new(gpu),
+            governor: Governor::default(),
             past: None,
             frame: 0,
             stats: Stats::default(),
@@ -221,11 +238,26 @@ impl Renderer {
         self.past = None;
     }
 
+    /// Écart à ajouter entre les points, d'après ce que les images récentes ont coûté.
+    fn govern(&mut self) -> f32 {
+        if self.settings.gpu_budget <= 0.0 {
+            self.governor = Governor::default();
+            return 1.0;
+        }
+        let (measured, latest) = self.profiler.frames();
+        let time = self.stats.gpu_time() / self.settings.gpu_budget;
+        // Une liste trop courte laisserait des trous.
+        let room = self.profiler.tally().listed as f32 / self.settings.max_visible.max(1) as f32;
+        self.governor.learn(measured, latest, time.max(room));
+        self.governor.ease()
+    }
+
     pub fn render(&mut self, scene: &Scene, output: &wgpu::TextureView, size: (u32, u32)) {
         let size = (size.0.max(1), size.1.max(1));
         let gpu = self.gpu.clone();
+        let ease = self.govern();
         if self.targets.as_ref().is_none_or(|targets| targets.size != size) {
-            self.targets = Some(Targets::new(&gpu, size, &self.pyramids));
+            self.targets = Some(Targets::new(&gpu, size, &self.pyramids, self.raster.has_specks()));
             self.past = None;
         }
         let Some(targets) = &mut self.targets else {
@@ -244,7 +276,8 @@ impl Renderer {
             targets.history.depth = 0;
         }
         let past = self.past.unwrap_or(now);
-        let mut view = ViewUniform::new(&now, &past, self.settings.spacing, self.frame, smooth);
+        let spacing = self.settings.spacing * ease;
+        let mut view = ViewUniform::new(&now, &past, spacing, self.frame, smooth);
         view.detail = self.settings.detail;
         view.grain = self.settings.cube_grain.min(32);
         if smooth && targets.history.depth > 0 {
@@ -263,7 +296,7 @@ impl Renderer {
             self.shadows = Shadows::new(&gpu, self.settings.shadow_size);
         }
         let distance = self.settings.shadow_distance;
-        self.shadows.plan(&gpu, &self.raster, &self.library, scene, now.size, distance);
+        self.shadows.plan(&gpu, &self.raster, &self.library, scene, now.size, (distance, ease));
         let cascades = self.shadows.uniforms(eye);
         self.ambiance.update(&gpu, &scene.environment, &scene.lamps, eye, &view, cascades);
         let elapsed = (self.past.is_some()).then_some(view.time - view.past_time);
@@ -272,7 +305,8 @@ impl Renderer {
         let mut recorder = Recorder::new(&gpu, &mut self.profiler);
         self.shadows.draw(&mut recorder, &self.raster, &self.library, &targets.pyramid.blank);
         let pyramid = &targets.pyramid.whole;
-        self.raster.sort(&mut recorder, "tri", &self.library, &self.main, pyramid);
+        let specks = targets.specks.as_ref();
+        self.raster.sort(&mut recorder, "tri", &self.library, &self.main, pyramid, specks);
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
             let buffers = [
@@ -292,7 +326,7 @@ impl Renderer {
             };
             let colors = buffers.map(|view| attach(view, clear));
             let mut pass = recorder.render("points", &colors, Some(depth));
-            self.raster.draw(&mut pass, &self.main);
+            self.raster.draw(&gpu, &mut pass, &self.main, specks);
         }
         self.post.fill_holes(&mut recorder, &self.main, targets);
         self.pyramids.build(&mut recorder.compute("pyramide"), &targets.pyramid);
@@ -305,6 +339,7 @@ impl Renderer {
         self.stats.loaded = self.library.dot_count();
         self.stats.selected = selection.dots + loose.len() as u64;
         self.stats.nodes = selection.draws.len() as u32;
+        self.stats.ease = ease;
         self.stats.update(&self.profiler);
         self.past = Some(now);
         self.frame = self.frame.wrapping_add(1);

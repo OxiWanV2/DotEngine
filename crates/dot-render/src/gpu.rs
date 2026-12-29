@@ -36,9 +36,8 @@ pub struct Gpu {
 
 /// Tampons lus et écrits par la passe la plus gourmande, le tri des détails.
 const STORAGE_BUFFERS: u32 = 15;
-const OPTIONAL: Features = Features::TIMESTAMP_QUERY
-    .union(Features::SHADER_INT64)
-    .union(Features::SHADER_INT64_ATOMIC_MIN_MAX);
+const WIDE_ATOMICS: Features = Features::SHADER_INT64.union(Features::SHADER_INT64_ATOMIC_MIN_MAX);
+const OPTIONAL: Features = Features::TIMESTAMP_QUERY.union(WIDE_ATOMICS);
 
 impl Gpu {
     pub fn headless() -> Result<Self> {
@@ -84,6 +83,12 @@ impl Gpu {
 
     pub fn name(&self) -> String {
         self.adapter.get_info().name
+    }
+
+    /// Vrai si un shader de calcul peut départager les points d'un même pixel.
+    pub(crate) fn can_splash(&self) -> bool {
+        let buffers = self.device.limits().max_storage_buffers_per_shader_stage;
+        self.device.features().contains(WIDE_ATOMICS) && buffers > STORAGE_BUFFERS
     }
 
     pub fn wait(&self) {

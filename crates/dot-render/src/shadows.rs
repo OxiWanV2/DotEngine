@@ -100,7 +100,7 @@ impl Shadows {
         library: &Library,
         scene: &Scene,
         size: Vec2,
-        distance: f32,
+        (distance, ease): (f32, f32),
     ) {
         self.turn = self.turn.wrapping_add(1);
         self.pending = [false; CASCADES];
@@ -117,7 +117,8 @@ impl Shadows {
             let start = if index == 0 { 0.0 } else { SPLITS[index - 1] * distance * 0.9 };
             let end = SPLITS[index] * distance;
             let cascade = place(&scene.camera, size, rotation, (start, end), self.side);
-            let uniform = cascade.uniform(self.side, scene.time, self.turn);
+            let mut uniform = cascade.uniform(self.side, scene.time, self.turn);
+            uniform.spacing *= ease;
             let uniform = uniform.blow(&scene.environment.wind, cascade.origin);
             let lens = Lens::new(&uniform, cascade.origin, cascade.origin).casting();
             let selection = Selection::new(library, &scene.instances, &lens);
@@ -138,7 +139,7 @@ impl Shadows {
     ) {
         for index in (0..CASCADES).filter(|&index| self.pending[index]) {
             let view = &self.buffers[index];
-            raster.sort(recorder, "ombres : tri", library, view, blank);
+            raster.sort(recorder, "ombres : tri", library, view, blank, None);
             let depth = wgpu::RenderPassDepthStencilAttachment {
                 view: &self.layers[index],
                 depth_ops: Some(wgpu::Operations {

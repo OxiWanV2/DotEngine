@@ -5,7 +5,7 @@ use wgpu::BufferUsages;
 
 use crate::bind;
 use crate::gpu::Gpu;
-use crate::raster::{DOTS, GpuLoose, HIDDEN, MOTION, SCENE};
+use crate::raster::{CARD, DOTS, GpuLoose, HIDDEN, MOTION, NO_SPLASH, SCENE};
 use crate::rules::Rules;
 
 /// Détails calculés ensemble pour un même point.
@@ -111,8 +111,8 @@ impl Drop for Translation {
     }
 }
 
-/// Shader qui trie les points et tire leurs détails.
-pub(crate) fn shader(gpu: &Gpu, translation: &str) -> wgpu::ShaderModule {
+/// Shader qui trie les points, trace les plus petits avec `splash` et tire les détails des autres.
+pub(crate) fn shader(gpu: &Gpu, splash: &str, translation: &str) -> wgpu::ShaderModule {
     bind::shader(
         &gpu.device,
         "détails",
@@ -124,6 +124,8 @@ pub(crate) fn shader(gpu: &Gpu, translation: &str) -> wgpu::ShaderModule {
             include_str!("shaders/rule.wgsl"),
             &wgsl_interpreter(),
             translation,
+            CARD,
+            splash,
             HIDDEN,
             include_str!("shaders/classify.wgsl"),
             include_str!("shaders/detail.wgsl"),
@@ -194,7 +196,7 @@ impl Detail {
         let (gpu, layout) = (gpu.clone(), self.layout.clone());
         let thread = std::thread::spawn(move || {
             let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let pipeline = build(&gpu, &layout, &shader(&gpu, &source), "evaluate");
+            let pipeline = build(&gpu, &layout, &shader(&gpu, NO_SPLASH, &source), "evaluate");
             let error = pollster::block_on(scope.pop());
             if let Some(error) = &error {
                 log::warn!("règles interprétées, traduction refusée : {error}");

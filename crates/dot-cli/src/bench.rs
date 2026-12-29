@@ -20,6 +20,7 @@ mesure le temps de chaque image. Sans modèle, trois formes lisses de près de 7
       --size <largeur>x<hauteur>   1920x1080 par défaut
       --frames <nombre>            images mesurées, 100 par défaut
       --spacing-px <pixels>        écart visé entre deux points à l'écran, 1 par défaut
+      --budget <ms>                écarte les points pour tenir ce temps de calcul du GPU
       --passes                     détaille le temps de chaque passe du GPU
 
 À lancer sur une version compilée avec `--release`.";
@@ -74,6 +75,7 @@ pub fn run(arguments: &mut Arguments) -> Result<()> {
                 "size" => size = arguments.pair('x')?,
                 "frames" => frames = arguments.number()?,
                 "spacing-px" => settings.spacing = arguments.positive()?,
+                "budget" => settings.gpu_budget = arguments.positive()?,
                 "passes" => detailed = true,
                 name if source.accept(name, arguments)? => {}
                 name => return Err(unknown(name)),

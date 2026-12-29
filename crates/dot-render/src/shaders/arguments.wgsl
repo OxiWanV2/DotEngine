@@ -8,6 +8,7 @@ struct Counters {
     fresh: u32,
     wanted: u32,
     held: u32,
+    specks: u32,
 }
 
 struct Arguments {

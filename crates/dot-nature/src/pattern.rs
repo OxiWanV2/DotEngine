@@ -3,6 +3,9 @@ use dot_core::rng::Rng;
 use dot_format::{Dot, LOD_STEPS, Model, Node, Tree};
 use glam::{DVec2, IVec2, Vec3};
 
+/// Au-delà, une falaise ne reçoit pas plus de points.
+const STEEPEST: f32 = 0.2;
+
 /// Répartition des points d'une tuile de sol, la même pour toutes. Sa hiérarchie, longue à
 /// construire, ne l'est qu'une fois.
 #[derive(Debug)]
@@ -19,6 +22,8 @@ struct Content {
     all: u32,
     low: f32,
     high: f32,
+    /// Surface réelle de ses points, rapportée à celle qu'ils occupent vus de dessus.
+    area: f32,
 }
 
 impl Pattern {
@@ -51,12 +56,13 @@ impl Pattern {
             .iter()
             .map(|node| {
                 let own = dots.get(node.dots()).unwrap_or_default().iter().flatten();
-                let start = Content { own: 0, all: 0, low: f32::MAX, high: f32::MIN };
+                let start = Content { own: 0, all: 0, low: f32::MAX, high: f32::MIN, area: 0.0 };
                 own.fold(start, |content, dot| Content {
                     own: content.own + 1,
                     all: content.all + 1,
                     low: content.low.min(dot.position[1]),
                     high: content.high.max(dot.position[1]),
+                    area: content.area + 1.0 / dot.normal().map_or(1.0, |n| n[1]).max(STEEPEST),
                 })
             })
             .collect();
@@ -89,6 +95,8 @@ impl Pattern {
                     true => node.lod,
                     false => node.lod.map(count),
                 };
+                // Une pente écarte ses points : sans cela, on en retirerait trop de loin.
+                let stretch = (content.area / content.own.max(1) as f32).max(1.0).sqrt();
                 tree.nodes.push(Node {
                     min: [
                         corner[0] + node.min[0] * step,
@@ -101,8 +109,8 @@ impl Pattern {
                     count: content.own,
                     first_child: if child_count == 0 { 0 } else { next_child },
                     child_count,
-                    spacing: node.spacing * step,
-                    finest: node.finest * step,
+                    spacing: node.spacing * step * stretch,
+                    finest: node.finest * step * stretch,
                     lod,
                     ..*node
                 });

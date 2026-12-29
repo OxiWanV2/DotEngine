@@ -10,6 +10,8 @@ struct Counters {
     // Détails souhaités sans limite de place, et paquets occupés dans le cache.
     wanted: atomic<u32>,
     held: atomic<u32>,
+    // Petits points tracés dès le tri.
+    specks: atomic<u32>,
 }
 
 // Places disponibles dans les listes.
@@ -32,6 +34,7 @@ struct Lists {
 
 var<workgroup> quad_count: atomic<u32>;
 var<workgroup> cube_count: atomic<u32>;
+var<workgroup> speck_count: atomic<u32>;
 var<workgroup> near_quads: array<u32, BATCH_DOTS>;
 // Trois faces au plus se voient d'un cube.
 var<workgroup> near_cubes: array<u32, BATCH_DOTS * 3u>;
@@ -85,6 +88,8 @@ fn sort_dot(id: u32) {
                 near_cubes[atomicAdd(&cube_count, 1u)] = id | face << SIDE_SHIFT;
             }
         }
+    } else if splash(id, found) {
+        atomicAdd(&speck_count, 1u);
     } else {
         near_quads[atomicAdd(&quad_count, 1u)] = id;
     }
@@ -95,6 +100,7 @@ fn append(slot: u32) {
     if slot == 0u {
         first_quad = atomicAdd(&counters.quads, atomicLoad(&quad_count));
         first_cube = atomicAdd(&counters.cubes, atomicLoad(&cube_count));
+        atomicAdd(&counters.specks, atomicLoad(&speck_count));
     }
     workgroupBarrier();
     if slot < atomicLoad(&quad_count) && first_quad + slot < lists.capacity {

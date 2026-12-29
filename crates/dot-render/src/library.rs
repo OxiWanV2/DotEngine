@@ -417,7 +417,10 @@ fn describe_nodes(source: &Model, baked: Option<&Baked>) -> Vec<NodeInfo> {
                 pad: node.dots().map(reach).fold(0.0, f32::max),
                 spacing: node.spacing,
                 lod_step: node.lod_step,
-                next_spacing: tree.nodes[node.children()].first().map_or(0.0, |c| c.spacing),
+                next_spacing: tree.nodes[node.children()]
+                    .iter()
+                    .map(|c| c.spacing)
+                    .fold(0.0, f32::max),
                 first_child: node.first_child,
                 child_count: node.child_count,
                 is_root: index < tree.roots as usize,
