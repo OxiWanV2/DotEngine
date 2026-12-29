@@ -1,8 +1,11 @@
 use std::collections::HashMap;
+use std::fmt;
+use std::ops::Range;
+use std::sync::Arc;
 
 use dot_core::rng::hash;
 use dot_format::{Grid, Model};
-use glam::{IVec3, Mat3, Vec3};
+use glam::{DVec3, IVec3, Mat3, Vec3};
 
 use crate::field::Field;
 use crate::manifold::weigh_cells;
@@ -19,14 +22,39 @@ const SEARCH: i32 = 4;
 const ROUNDING: f32 = 0.1;
 const FACES: [IVec3; 6] = [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z];
 
+/// Limite d'un monde sans bords, et chemin d'un rayon qui n'y rencontre rien.
+const FAR: i32 = 1_000_000_000;
+const LONGEST: f32 = 4096.0;
+/// Cases d'un monde sans bords parcourues au plus autour d'un objet.
+const MOST_FELT: f64 = 65536.0;
+
 /// Cases pleines d'un monde en grille, modifiables à tout moment.
 #[derive(Clone, Debug)]
 pub struct Blocks {
     origin: Vec3,
     cell: f32,
-    chunks: HashMap<IVec3, [u64; 8], Mixer>,
+    cells: Cells,
     low: IVec3,
     high: IVec3,
+}
+
+#[derive(Clone)]
+enum Cells {
+    Stored(HashMap<IVec3, [u64; 8], Mixer>),
+    /// Cases tenues par le jeu, comptées depuis `from`.
+    Live {
+        is_filled: Arc<dyn Fn(IVec3) -> bool + Send + Sync>,
+        from: IVec3,
+    },
+}
+
+impl fmt::Debug for Cells {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stored(chunks) => write!(f, "{} paquets", chunks.len()),
+            Self::Live { from, .. } => write!(f, "cases du jeu depuis {from}"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -67,10 +95,47 @@ impl Blocks {
         Self {
             origin: grid.origin.into(),
             cell: grid.cell,
-            chunks: HashMap::default(),
+            cells: Cells::Stored(HashMap::default()),
             low: IVec3::MAX,
             high: IVec3::MIN,
         }
+    }
+
+    /// Monde sans bords dont le jeu tient lui-même les cases : `is_filled` est interrogée à chaque
+    /// contact. `heights` borne les cases qui peuvent être pleines. Pour un décor immobile.
+    pub fn live(
+        cell: f32,
+        heights: Range<i32>,
+        is_filled: impl Fn(IVec3) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let (low, high) = (heights.start.max(-FAR), heights.end.min(FAR) - 1);
+        Self {
+            origin: Vec3::ZERO,
+            cell: cell.max(1.0e-3),
+            cells: Cells::Live { is_filled: Arc::new(is_filled), from: IVec3::ZERO },
+            low: IVec3::new(-FAR, low, -FAR),
+            high: IVec3::new(FAR, high.max(low), FAR),
+        }
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        matches!(self.cells, Cells::Live { .. })
+    }
+
+    /// Le même monde, vu depuis une case proche de `place` : la simple précision y suffit partout.
+    /// Rend aussi la place dans ce repère.
+    pub(crate) fn around(&self, place: DVec3) -> Option<(Self, DVec3)> {
+        let Cells::Live { is_filled, from } = &self.cells else { return None };
+        let limit = f64::from(FAR / 2);
+        let step = (place / f64::from(self.cell)).floor();
+        let step = step.clamp(DVec3::splat(-limit), DVec3::splat(limit)).as_ivec3();
+        let near = Self {
+            cells: Cells::Live { is_filled: is_filled.clone(), from: from + step },
+            low: self.low.saturating_sub(step),
+            high: self.high.saturating_sub(step),
+            ..*self
+        };
+        Some((near, place - step.as_dvec3() * f64::from(self.cell)))
     }
 
     /// Cases occupées par les points d'un modèle posé sur une grille.
@@ -94,42 +159,63 @@ impl Blocks {
     }
 
     pub fn is_filled(&self, cell: IVec3) -> bool {
+        let chunks = match &self.cells {
+            Cells::Stored(chunks) => chunks,
+            Cells::Live { is_filled, from } => {
+                let is_within = cell.cmpge(self.low).all() && cell.cmple(self.high).all();
+                return is_within && is_filled(cell.saturating_add(*from));
+            }
+        };
         let (chunk, layer, bit) = split(cell);
-        self.chunks.get(&chunk).is_some_and(|bits| bits[layer] >> bit & 1 == 1)
+        chunks.get(&chunk).is_some_and(|bits| bits[layer] >> bit & 1 == 1)
     }
 
+    /// Sans effet sur un monde dont le jeu tient les cases.
     pub fn set(&mut self, cell: IVec3, filled: bool) {
+        let Cells::Stored(chunks) = &mut self.cells else { return };
         let (chunk, layer, bit) = split(cell);
         if filled {
-            self.chunks.entry(chunk).or_default()[layer] |= 1 << bit;
+            chunks.entry(chunk).or_default()[layer] |= 1 << bit;
             self.low = self.low.min(cell);
             self.high = self.high.max(cell);
-        } else if let Some(bits) = self.chunks.get_mut(&chunk) {
+        } else if let Some(bits) = chunks.get_mut(&chunk) {
             bits[layer] &= !(1 << bit);
             if bits.iter().all(|layer| *layer == 0) {
-                self.chunks.remove(&chunk);
+                chunks.remove(&chunk);
             }
         }
     }
 
     pub(crate) fn bounds(&self) -> Option<Aabb> {
         let edge = |cell: IVec3| self.origin + cell.as_vec3() * self.cell;
-        (!self.chunks.is_empty())
-            .then(|| Aabb { low: edge(self.low), high: edge(self.high + IVec3::ONE) })
+        let bounds = Aabb { low: edge(self.low), high: edge(self.high + IVec3::ONE) };
+        match &self.cells {
+            Cells::Stored(chunks) => (!chunks.is_empty()).then_some(bounds),
+            Cells::Live { .. } => Some(bounds),
+        }
     }
 
     /// Centre de gravité et inertie, pour une masse de un.
     pub(crate) fn weigh(&self) -> Option<(Vec3, Mat3)> {
+        if self.is_live() {
+            return None;
+        }
         weigh_cells(self.cells().map(|cell| self.centre_of(cell)), self.cell)
     }
 
     /// Vrai si les cases pleines forment une boîte, à quelques-unes près.
     pub(crate) fn is_box(&self) -> bool {
+        if self.is_live() {
+            return false;
+        }
         let whole = (self.high - self.low + 1).max(IVec3::ZERO).as_i64vec3().element_product();
         self.cells().count() as i64 * 100 >= whole * 97
     }
 
     pub(crate) fn field(&self) -> Option<Field> {
+        if self.is_live() {
+            return None;
+        }
         let cells = (self.high - self.low + 1).max_element() as f32;
         // Des mesures alignées sur les cases gardent leurs faces bien planes.
         let longest = if cells * 2.0 <= FINEST { cells * 2.0 } else { cells.min(FINEST) };
@@ -162,7 +248,11 @@ impl Blocks {
     }
 
     fn cells(&self) -> impl Iterator<Item = IVec3> {
-        let mut chunks: Vec<_> = self.chunks.iter().collect();
+        let stored = match &self.cells {
+            Cells::Stored(chunks) => Some(chunks),
+            Cells::Live { .. } => None,
+        };
+        let mut chunks: Vec<_> = stored.into_iter().flatten().collect();
         // L'ordre d'une table de hachage change à chaque lancement, pas celui des collisions.
         chunks.sort_unstable_by_key(|(chunk, _)| chunk.to_array());
         chunks.into_iter().flat_map(move |(chunk, bits)| {
@@ -192,8 +282,12 @@ impl Blocks {
             }
         };
         let is_near = |cell: &IVec3| cell.cmpge(low).all() && cell.cmple(high).all();
-        let size = (high - low + 1).max(IVec3::ZERO).as_i64vec3().element_product();
-        if size > self.chunks.len() as i64 * i64::from(SIDE * SIDE * SIDE) {
+        let size = (high.as_dvec3() - low.as_dvec3() + 1.0).max(DVec3::ZERO).element_product();
+        let most = match &self.cells {
+            Cells::Stored(chunks) => chunks.len() as f64 * f64::from(SIDE * SIDE * SIDE),
+            Cells::Live { .. } => MOST_FELT,
+        };
+        if size > most {
             self.cells().filter(is_near).for_each(see);
         } else {
             for z in low.z..=high.z {
@@ -294,6 +388,7 @@ impl Blocks {
     ) -> Option<(IVec3, IVec3, f32)> {
         let ray = Ray::new(origin, direction);
         let start = self.bounds()?.entry(&ray).filter(|start| *start <= reach)?;
+        let reach = if self.is_live() { reach.min(start + LONGEST * self.cell) } else { reach };
         let mut cell = self.cell_of(origin + direction * start).clamp(self.low, self.high);
         let step =
             IVec3::from_array(direction.to_array().map(|value| if value < 0.0 { -1 } else { 1 }));
@@ -353,7 +448,7 @@ mod tests {
         assert!(!blocks.is_filled(IVec3::X));
         assert_eq!(blocks.cell_of(blocks.centre_of(cells[1])), cells[1]);
         cells.iter().for_each(|cell| blocks.set(*cell, false));
-        assert!(blocks.chunks.is_empty() && blocks.bounds().is_none());
+        assert!(blocks.cells().next().is_none() && blocks.bounds().is_none());
     }
 
     #[test]

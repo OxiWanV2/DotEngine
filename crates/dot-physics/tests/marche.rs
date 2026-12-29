@@ -17,7 +17,7 @@ fn at(x: f64, y: f64, z: f64) -> Transform {
     Transform::at(DVec3::new(x, y, z))
 }
 
-/// Un sol de 20 unités de côté, donné de quatre façons.
+/// Un sol de 20 unités de côté au moins, donné de cinq façons.
 fn floors() -> Vec<(&'static str, Shape, Transform)> {
     let slabs = (-20..20).flat_map(|x| (-20..20).map(move |z| (IVec3::new(x, -1, z), [255; 4], 0)));
     let blocks = voxel_model(0.5, slabs);
@@ -26,6 +26,7 @@ fn floors() -> Vec<(&'static str, Shape, Transform)> {
         ("boîte", Shape::cuboid(Vec3::new(20.0, 1.0, 20.0)), at(0.0, -0.5, 0.0)),
         ("cases", Shape::of(&blocks, 0.0), Transform::IDENTITY),
         ("fonction", Shape::Ground(Ground::new(0.1, |_| 0.0)), Transform::IDENTITY),
+        ("monde", Shape::Blocks(Blocks::live(0.5, -8..8, |cell| cell.y < 0)), Transform::IDENTITY),
     ]
 }
 
@@ -300,4 +301,26 @@ fn creuser_une_case_ouvre_un_passage() {
     assert_eq!(look(&space), Some(3.0));
     space.edit_blocks(id, |blocks| blocks.set(IVec3::new(0, 1, 1), false));
     assert_eq!(look(&space), None);
+}
+
+#[test]
+fn un_monde_en_blocs_reste_precis_tres_loin() {
+    let far = IVec3::new(80_000_000, 0, -70_000_000);
+    let is_filled = move |cell: IVec3| cell.y < 0 || cell.x == far.x + 6 && cell.y < 3;
+    let mut space = Space::default();
+    let world = Shape::Blocks(Blocks::live(0.5, -20..20, is_filled));
+    let id = space.add(Collider::new(world, Transform::IDENTITY));
+    let start = far.as_dvec3() * 0.5 + DVec3::new(0.25, 0.3, 0.25);
+    let mut walker = Walker::at(start);
+    walk(&mut walker, &mut space, Vec3::ZERO, 0.5);
+    assert!(walker.position.y.abs() < 0.01, "{}", walker.position);
+    walk(&mut walker, &mut space, Vec3::X * 4.0, 2.0);
+    let gap = f64::from(far.x + 6) * 0.5 - walker.position.x;
+    assert!((gap - f64::from(walker.radius)).abs() < 0.02, "arrêté à {gap} du mur");
+
+    let hit = space.raycast(start, Vec3::X, 100.0, &Filter::default()).unwrap();
+    assert_eq!((hit.collider, hit.normal), (id, Vec3::NEG_X));
+    assert!((hit.distance - 2.75).abs() < 1.0e-3, "{}", hit.distance);
+    let lost = space.raycast(start + DVec3::Y * 5.0, Vec3::X, f32::INFINITY, &Filter::default());
+    assert!(lost.is_none());
 }
