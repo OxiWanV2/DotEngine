@@ -27,6 +27,8 @@ struct View {
     wind: vec2f,
     // Origine des positions, dans le carré où les mouvements se répètent.
     anchor: vec3f,
+    // Carrés le long du côté d'une face de cube, au plus.
+    grain: u32,
 }
 
 struct Node {
@@ -105,6 +107,8 @@ const ROUND = 1u << 23u;
 const WHOLE = 1u << 24u;
 // Debout, tourné vers l'observateur sans se coucher.
 const UPRIGHT = 1u << 25u;
+// Un cube dont la règle laisse des vides.
+const PIERCED = 1u << 26u;
 
 const LOOSE = 0x80000000u;
 const GENERATED = 0x40000000u;

@@ -144,9 +144,29 @@ fn stretch(offset: vec3f, normal: vec3f, flat_: vec3f) -> vec3f {
     return offset + along * dot(offset, along) * (most - 1.0);
 }
 
+// Un détail de cube est un carré posé sur une face.
+fn is_tile(id: u32) -> bool {
+    return is_generated(id) && (surfaces[generated[id & ~GENERATED].surface].flags & CUBE) != 0u;
+}
+
+fn tile_corner(id: u32, found: Dot, spot: vec2f) -> Corner {
+    let frame = generated[id & ~GENERATED].flat_normal;
+    let instance = instances[frame >> 3u];
+    var across = vec3f(0.0);
+    var along = vec3f(0.0);
+    across[((frame & 7u) + 1u) % 3u] = 1.0 / instance.scale;
+    along[((frame & 7u) + 2u) % 3u] = 1.0 / instance.scale;
+    let offset = turn(instance.now, across * spot.x + along * spot.y) * found.radius;
+    let lit = (surfaces[found.surface].flags & LIT) != 0u;
+    return still_corner(offset, spot, vec4f(found.normal, select(NORMAL_UNLIT, NORMAL_LIT, lit)));
+}
+
 fn quad_corner(id: u32, found: Dot, corner: u32) -> Corner {
     let flags = surfaces[found.surface].flags;
     let spot = vec2f(vec2u(corner & 1u, corner >> 1u)) * 2.0 - 1.0;
+    if is_tile(id) {
+        return tile_corner(id, found, spot);
+    }
     let direction = sight(found.position);
 
     var normal = vec4f(-direction, NORMAL_NONE);
@@ -298,7 +318,15 @@ fn place_of(in: Splat) -> vec3f {
 @fragment
 fn paint(in: Splat) -> Bulged {
     let surface = surfaces[surface_of(in.id)];
-    var opacity = coverage(in.spot, surface.flags, in.pixels);
+    let is_square = is_tile(in.id);
+    var opacity: f32;
+    if is_square {
+        // L'opacité d'une surface percée est déjà la moyenne de ses vides.
+        let own = unpack4x8unorm(generated[in.id & ~GENERATED].color).a;
+        opacity = own / select(1.0, surface.alpha, (surface.flags & PIERCED) != 0u);
+    } else {
+        opacity = coverage(in.spot, surface.flags, in.pixels);
+    }
     let is_water = (surface.flags & WAVES) != 0u && in.normal.w == NORMAL_LIT;
     if is_water {
         // Une eau rasante renvoie la lumière au lieu de la laisser traverser.
@@ -321,7 +349,7 @@ fn paint(in: Splat) -> Bulged {
         buffers.albedo = vec4f(buffers.albedo.rgb * mix(0.4, 1.15, in.spot.y * 0.5 + 0.5), buffers.albedo.a);
     }
     var depth = in.clip.z;
-    if (surface.flags & SOLID) != 0u {
+    if (surface.flags & SOLID) != 0u && !is_square {
         var away = dot(in.spot, in.spot);
         if (surface.flags & ROUND) != 0u && (view.flags & VIEW_STOCHASTIC) != 0u {
             // Les bords tramés se fondent une fois plusieurs images accumulées.

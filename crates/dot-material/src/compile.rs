@@ -469,6 +469,8 @@ impl<'a> Compiler<'a> {
             self.properties;
         let flat = self.nodes[usize::from(height.node)];
         let moves = flat.op != Op::Constant || flat.constant != Vec3::ZERO;
+        let whole = self.nodes[usize::from(density.node)];
+        let pierces = whole.op != Op::Constant || whole.constant.x < 1.0;
         let shape = self.push(Op::Join, [height, size, density], 0, true);
         let light = self.push(Op::Join, [roughness, metallic, emission], 0, true);
         let outputs = [color, shape, light, translucency].map(|value| value.node);
@@ -477,7 +479,7 @@ impl<'a> Compiler<'a> {
         if cost > MAX_COST {
             return Err(format!("règle trop coûteuse : {cost} pour un maximum de {MAX_COST}"));
         }
-        Ok(Program { full, relief, moves, cost })
+        Ok(Program { full, relief, moves, pierces, cost })
     }
 
     /// Nœud quelconque pour une sortie dont la valeur ne sert pas.

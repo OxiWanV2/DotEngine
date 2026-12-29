@@ -34,7 +34,7 @@ pub(crate) struct ViewUniform {
     pub agitation: f32,
     pub wind: Vec2,
     pub anchor: Vec3,
-    pub unused: f32,
+    pub grain: u32,
 }
 
 /// Ce qu'il faut savoir de l'image en cours et de la précédente pour décrire une vue.
@@ -91,7 +91,7 @@ impl ViewUniform {
             agitation: 0.0,
             wind: Vec2::ZERO,
             anchor: Vec3::ZERO,
-            unused: 0.0,
+            grain: 0,
         }
     }
 

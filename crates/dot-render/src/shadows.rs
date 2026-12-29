@@ -235,7 +235,7 @@ impl Cascade {
             agitation: 0.0,
             wind: Vec2::ZERO,
             anchor: Vec3::ZERO,
-            unused: 0.0,
+            grain: 0,
         }
     }
 }

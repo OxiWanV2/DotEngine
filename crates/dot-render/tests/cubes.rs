@@ -1,0 +1,119 @@
+//! Faces de cubes découpées en carrés, vues de près.
+#![allow(clippy::unwrap_used)]
+
+mod commun;
+
+use commun::*;
+use dot_core::Transform;
+use dot_core::voxel::voxel_model;
+use dot_format::{Material, Model};
+use dot_render::{Camera, Canvas, Environment, Image, Instance, Prepared, Renderer, Scene};
+use glam::{DVec3, IVec3, Quat, Vec3, dvec3};
+
+const BACKGROUND: Vec3 = Vec3::new(1.0, 0.0, 1.0);
+
+fn block(size: IVec3, rule: &str) -> Model {
+    let cells = (0..size.x).flat_map(move |x| {
+        (0..size.y).flat_map(move |y| (0..size.z).map(move |z| IVec3::new(x, y, z)))
+    });
+    let mut model = voxel_model(1.0, cells.map(|cell| (cell, [128, 128, 128, 255], 0)));
+    model.materials =
+        vec![Material { rule: Some(rule.into()), lit: false, ..Material::new("essai") }];
+    model
+}
+
+fn show(renderer: &mut Renderer, prepared: &Prepared, camera: Camera, pose: Transform) -> Image {
+    let id = renderer.add_prepared(prepared).unwrap();
+    let scene = Scene {
+        camera,
+        instances: vec![Instance::new(id, pose)],
+        environment: Environment::plain(BACKGROUND),
+        ..Default::default()
+    };
+    let canvas = Canvas::new(&renderer.gpu().clone(), WIDTH, HEIGHT);
+    let is_ready = renderer.prepare(&scene, &canvas.view, canvas.size(), 100);
+    assert!(is_ready, "il manque encore {} détails", renderer.stats().missing);
+    let image = shoot(renderer, &scene, 3);
+    renderer.measure();
+    renderer.remove_model(id);
+    image
+}
+
+fn is_background([red, green, blue, _]: [u8; 4]) -> bool {
+    red > 240 && green < 10 && blue > 240
+}
+
+fn is_red([red, green, blue, _]: [u8; 4]) -> bool {
+    red > 200 && green < 60 && blue < 60
+}
+
+fn is_blue([red, green, blue, _]: [u8; 4]) -> bool {
+    blue > 200 && green < 60 && red < 60
+}
+
+#[test]
+fn les_faces_montrent_le_dessin_de_leur_regle() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    let rule = "color = mix(#ff0000, #0000ff, step(0.5, fract(p.x * 4)))";
+    let model = Prepared::new(&block(IVec3::ONE, rule)).unwrap();
+    let camera = Camera::looking_at(dvec3(0.5, 0.5, 2.1), dvec3(0.5, 0.5, 0.0)).with_fov(50.0);
+    let image = show(&mut renderer, &model, camera, Transform::default());
+    assert_eq!(renderer.stats().detail, 256, "une seule face visible, en 16 sur 16");
+    let (red, blue) = (share(&image, is_red), share(&image, is_blue));
+    assert!((red / blue - 1.0).abs() < 0.03, "{red} rouge, {blue} bleu");
+    let other = share(&image, |pixel| !(is_red(pixel) || is_blue(pixel) || is_background(pixel)));
+    assert!(other < 1.0e-3, "{other} d'une autre teinte");
+}
+
+#[test]
+fn seules_les_faces_degagees_sont_decoupees() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    let model = block(IVec3::splat(3), "color = mix(#203040, #90a0b0, noise(p * 8, 3))");
+    let camera = Camera::looking_at(dvec3(6.0, 6.0, 6.0), DVec3::splat(1.5)).with_fov(50.0);
+    let details = |renderer: &mut Renderer, model: &Prepared| {
+        show(renderer, model, camera, Transform::default());
+        renderer.stats().detail
+    };
+    let alone = details(&mut renderer, &Prepared::new(&model).unwrap());
+    assert!(alone > 0 && alone % 27 == 0, "trois côtés de neuf faces : {alone}");
+
+    let buried = Prepared::among(&model, &|_, next| next.y < 3).unwrap();
+    let topped = details(&mut renderer, &buried);
+    assert_eq!(topped * 3, alone, "seul le dessus est dégagé");
+}
+
+#[test]
+fn des_cubes_voisins_se_touchent_sans_fente() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    let rule = "color = mix(#208030, #30a040, patches(p * 16))\nheight = 0.03 * noise(p * 5)";
+    let floor = Prepared::new(&block(IVec3::new(24, 1, 24), rule)).unwrap();
+    let camera = Camera::looking_at(dvec3(10.3, 2.7, 9.1), dvec3(11.5, 1.0, 11.4)).with_fov(40.0);
+    let turned = Transform::at(dvec3(0.137, 0.0, 0.211)).rotated(Quat::from_rotation_y(0.4));
+    for pose in [Transform::default(), turned] {
+        let camera = Camera {
+            position: pose.apply(camera.position),
+            rotation: pose.rotation * camera.rotation,
+            ..camera
+        };
+        let image = show(&mut renderer, &floor, camera, pose);
+        assert!(renderer.stats().detail > 5_000, "{:?}", renderer.stats());
+        let odd = share(&image, |[red, green, blue, _]| red > 70 || green < 100 || blue > 100);
+        assert_eq!(odd, 0.0, "on voit autre chose que le dessus des cubes");
+    }
+}
+
+#[test]
+fn les_vides_d_une_regle_laissent_voir_derriere() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    let rule = "color = #ff0000\ndensity = step(0.5, fract(p.x * 4))";
+    let model = Prepared::new(&block(IVec3::ONE, rule)).unwrap();
+    let camera = Camera::looking_at(dvec3(0.5, 0.5, 1.9), dvec3(0.5, 0.5, 0.0)).with_fov(40.0);
+    let whole = Prepared::new(&block(IVec3::ONE, "color = #ff0000")).unwrap();
+    let full = share(&show(&mut renderer, &whole, camera, Transform::default()), is_red);
+    let half = share(&show(&mut renderer, &model, camera, Transform::default()), is_red);
+    assert!((half / full - 0.5).abs() < 0.02, "{half} pour {full}");
+}

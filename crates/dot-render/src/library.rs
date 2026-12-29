@@ -7,7 +7,7 @@ use dot_core::pose::{pose_matrices, rest_joints};
 use dot_format::{
     CustomShape, Dot, FIRST_CUSTOM_SHAPE, Facing, LOD_STEPS, Material, Model, Motion, Node, Shape,
 };
-use dot_material::{Baked, Rule};
+use dot_material::{Baked, Hides, Rule};
 use glam::{Affine3A, Vec3, Vec3A};
 
 use crate::gpu::{Gpu, Result};
@@ -26,6 +26,7 @@ const SOFT: u32 = 1 << 22;
 const ROUND: u32 = 1 << 23;
 const WHOLE: u32 = 1 << 24;
 const UPRIGHT: u32 = 1 << 25;
+const PIERCED: u32 = 1 << 26;
 const PACKED_WORDS: u32 = PACKED_BYTES as u32 / 4;
 /// Rayon du disque de même surface que la silhouette moyenne d'un cube.
 const CUBE_EXTENT: f32 = 1.38;
@@ -119,6 +120,16 @@ impl Prepared {
             dot_core::build_tree(source.to_mut());
         }
         let baked = dot_material::bake(&source)?;
+        Ok(Self::pack(&source, baked))
+    }
+
+    /// Comme `new`, pour un morceau de grille dont les cases voisines sont ailleurs.
+    pub fn among(model: &Model, hides: Hides<'_>) -> Result<Self> {
+        let mut source = Cow::Borrowed(model);
+        if source.tree.is_none() {
+            dot_core::build_tree(source.to_mut());
+        }
+        let baked = dot_material::bake_among(&source, hides)?;
         Ok(Self::pack(&source, baked))
     }
 
@@ -308,6 +319,7 @@ impl Library {
             | flag(known == Some(Shape::Cube), CUBE)
             | flag(known == Some(Shape::Soft), SOFT)
             | flag(rule.draws_dots, WHOLE)
+            | flag(rule.is_pierced && known == Some(Shape::Cube), PIERCED)
             | flag(known == Some(Shape::Round) || (known.is_none() && layer == 0), ROUND);
         GpuSurface {
             light: [

@@ -35,6 +35,7 @@ pub(crate) struct RulePlace {
     /// Jamais réutilisé : il désigne la règle dans une traduction faite plus tôt.
     pub index: u32,
     pub draws_dots: bool,
+    pub is_pierced: bool,
 }
 
 impl Rules {
@@ -68,6 +69,7 @@ impl Rules {
             relief: rule.relief,
             index: known.index,
             draws_dots: rule.program.draws_dots(),
+            is_pierced: rule.program.pierces(),
         })
     }
 

@@ -42,6 +42,8 @@ pub struct Settings {
     /// Points de détail calculés au plus par image : ils sont ensuite gardés, et ceux qui manquent
     /// arrivent aux images suivantes.
     pub detail_budget: u32,
+    /// Carrés le long du côté d'une face de cube, au plus : 4, 8, 16 ou 32.
+    pub cube_grain: u32,
     pub smoothing: Smoothing,
     /// Distance couverte par les ombres du soleil.
     pub shadow_distance: f32,
@@ -58,6 +60,7 @@ impl Default for Settings {
             detail: 2.5,
             max_detail: 1 << 20,
             detail_budget: 1 << 17,
+            cube_grain: 16,
             smoothing: Smoothing::Temporal,
             shadow_distance: 160.0,
             shadow_size: 2048,
@@ -236,6 +239,7 @@ impl Renderer {
         let past = self.past.unwrap_or(now);
         let mut view = ViewUniform::new(&now, &past, self.settings.spacing, self.frame, smooth);
         view.detail = self.settings.detail;
+        view.grain = self.settings.cube_grain.min(32);
         if smooth && targets.history.depth > 0 {
             view.flags |= VIEW_PAST;
         }
