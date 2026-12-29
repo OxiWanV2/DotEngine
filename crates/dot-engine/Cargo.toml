@@ -17,6 +17,7 @@ dot-format.workspace = true
 dot-nature.workspace = true
 dot-physics.workspace = true
 dot-render.workspace = true
+dot-voxel.workspace = true
 gilrs = { workspace = true, optional = true }
 glam.workspace = true
 log.workspace = true

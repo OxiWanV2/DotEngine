@@ -17,9 +17,10 @@ use crate::models::ModelInfo;
 use crate::particles::Particles;
 use crate::solid::Solid;
 use crate::sounds::Sounds;
+use crate::voxels::Voxels;
 use crate::world::{ObjectId, World};
 
-/// Part de la finesse d'un paysage attendue avant la première image d'un jeu.
+/// Part du décor attendue avant la première image d'un jeu.
 const FIRST_LOOK: f64 = 0.5;
 
 /// Un jeu : son état, et ce qu'il fait à chaque pas et à chaque image.
@@ -113,6 +114,7 @@ pub struct Engine {
     pub renderer: Renderer,
     sounds: Sounds,
     landscape: Option<Landscape>,
+    voxels: Option<Voxels>,
     scene: Scene,
     cameras: Option<(Camera, Camera)>,
     is_cut: bool,
@@ -145,6 +147,7 @@ impl Engine {
             renderer: Renderer::new(gpu, format, config.settings),
             sounds: Sounds::default(),
             landscape: None,
+            voxels: None,
             scene: Scene::default(),
             cameras: None,
             is_cut: false,
@@ -239,12 +242,37 @@ impl Engine {
         self.landscape.as_ref()
     }
 
-    /// Attend que le paysage soit fabriqué autour de la caméra, par exemple après un long
-    /// déplacement d'un seul coup. `share`, de 0 à 1, est la part de sa finesse dont on se contente
-    /// d'abord : le reste arrive pendant le jeu.
-    pub fn finish_landscape(&mut self, share: f64) {
+    /// Entoure la caméra d'un monde en blocs, à la place du précédent.
+    pub fn show_voxels(&mut self, mut voxels: Voxels) {
+        self.hide_voxels();
+        voxels.enter(&mut self.world);
+        self.voxels = Some(voxels);
+    }
+
+    pub fn hide_voxels(&mut self) {
+        if let Some(mut voxels) = self.voxels.take() {
+            voxels.leave(&mut self.world, &mut self.renderer);
+        }
+    }
+
+    pub fn voxels(&self) -> Option<&Voxels> {
+        self.voxels.as_ref()
+    }
+
+    pub fn voxels_mut(&mut self) -> Option<&mut Voxels> {
+        self.voxels.as_mut()
+    }
+
+    /// Attend que le paysage et les blocs soient fabriqués autour de la caméra, par exemple après
+    /// un long déplacement d'un seul coup. `share`, de 0 à 1, est la part de leur finesse ou de
+    /// leur étendue dont on se contente d'abord : le reste arrive pendant le jeu.
+    pub fn finish_scenery(&mut self, share: f64) {
+        let eye = self.camera.position;
         if let Some(landscape) = &mut self.landscape {
-            landscape.finish(&mut self.world, &mut self.renderer, self.camera.position, share);
+            landscape.finish(&mut self.world, &mut self.renderer, eye, share);
+        }
+        if let Some(voxels) = &mut self.voxels {
+            voxels.finish(&mut self.world, &mut self.renderer, eye, share);
         }
     }
 
@@ -261,7 +289,7 @@ impl Engine {
 
     pub(crate) fn begin<G: Game>(&mut self) -> std::result::Result<G, Failure> {
         let game = G::start(self)?;
-        self.finish_landscape(FIRST_LOOK);
+        self.finish_scenery(FIRST_LOOK);
         // Les solides du décor doivent exister dès le premier pas.
         self.world.step(0.0);
         Ok(game)
@@ -281,6 +309,8 @@ impl Engine {
 
     /// Joue les pas dus depuis l'image précédente, puis prépare la suivante.
     pub(crate) fn advance<G: Game>(&mut self, game: &mut G, elapsed: f64) {
+        // Déplacée entre deux images par un test ou une capture, la caméra n'a rien à adoucir.
+        self.cameras = self.cameras.filter(|(_, now)| *now == self.camera);
         for _ in 0..self.clock.advance(elapsed) {
             self.step(game);
         }
@@ -295,6 +325,9 @@ impl Engine {
         game.frame(self);
         if let Some(landscape) = &mut self.landscape {
             landscape.follow(&mut self.world, &mut self.renderer, self.camera.position);
+        }
+        if let Some(voxels) = &mut self.voxels {
+            voxels.follow(&mut self.world, &mut self.renderer, self.camera.position);
         }
         self.world.refresh(self.clock.lag());
         self.input.leave_frame();
@@ -315,6 +348,9 @@ impl Engine {
         scene.time = self.clock.time();
         scene.lamps.clone_from(&self.lamps);
         self.world.gather_lamps(&mut scene.lamps);
+        if let Some(voxels) = &self.voxels {
+            voxels.gather_lamps(self.camera.position, &mut scene.lamps);
+        }
         scene.dots.clone_from(&self.dots);
         self.particles.gather(&mut scene.dots);
         std::mem::swap(&mut scene.marks, &mut self.hud.marks);

@@ -401,6 +401,11 @@ impl World {
         }
     }
 
+    /// Réveille les corps proches d'un endroit dont le décor vient de changer.
+    pub fn stir(&mut self, place: DVec3, reach: f32) {
+        self.space.stir(place, reach);
+    }
+
     /// Modifie les cases d'un objet dont le solide est une grille.
     pub fn edit_blocks(&mut self, id: ObjectId, edit: impl FnOnce(&mut Blocks)) {
         let Some(collider) = self.solidify(id) else {

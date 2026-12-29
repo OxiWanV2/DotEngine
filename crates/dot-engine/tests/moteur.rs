@@ -116,6 +116,16 @@ fn un_jeu_avance_et_s_affiche_sans_fenetre() {
     assert!(play.engine.world.is_empty());
 }
 
+#[test]
+fn une_camera_deplacee_hors_du_jeu_change_aussitot_la_vue() {
+    let Some(mut play) = start::<Rolling>() else { return };
+    play.play(1.0);
+    let ball = play.engine.world.place(play.game.ball).position.truncate().as_vec2();
+    play.engine.camera = Camera::flat(ball - Vec2::X * 3.0, 9.0);
+    let column = red_column(&play.shoot().unwrap()).unwrap();
+    assert!((column - 160.0 - 3.0 * 20.0).abs() < 1.0, "vue à {column}");
+}
+
 /// Une caméra qui file avec l'objet qu'elle regarde.
 struct Following(Rolling);
 

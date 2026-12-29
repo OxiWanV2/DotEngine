@@ -589,6 +589,7 @@ dependencies = [
  "dot-nature",
  "dot-physics",
  "dot-render",
+ "dot-voxel",
  "gilrs",
  "glam",
  "log",
