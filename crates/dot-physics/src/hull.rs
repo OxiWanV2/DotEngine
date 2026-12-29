@@ -9,7 +9,7 @@ use crate::probe::Contact;
 /// Deux directions plus proches que cet écart n'en font qu'une, et deux faces moins inclinées que
 /// le suivant ne forment pas une arête vive.
 const ALIKE: f32 = 0.985;
-const SHARP: f32 = 0.8;
+pub(crate) const SHARP: f32 = 0.8;
 /// Irrégularité permise, en part de la taille.
 const GRAIN: f32 = 0.02;
 /// Avantage donné à la direction du pas précédent, puis aux faces sur les arêtes, en part de

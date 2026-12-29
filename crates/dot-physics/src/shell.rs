@@ -2,10 +2,11 @@ use std::collections::HashMap;
 
 use dot_core::pose::{pose_matrices, rest_joints};
 use dot_format::Model;
-use glam::{IVec3, Vec2, Vec3};
+use glam::{IVec3, Mat3, Vec2, Vec3};
 use rayon::prelude::*;
 
 use crate::field::Field;
+use crate::hull::SHARP;
 use crate::probe::{Contact, Feeler, Probe};
 use crate::shape::Shape;
 use crate::tree::{Aabb, Ray, Tree};
@@ -21,6 +22,9 @@ const OUTWARD: usize = 192;
 const EXAMINED: usize = 1 << 20;
 /// Un point sans normale n'a pas de face : feuillage, fumée, étincelle.
 const LEAST_NORMAL: f32 = 0.3;
+/// Surface qu'un point couvre autour de son centre, en part de sa taille. Les points qui longent
+/// une arête sont en retrait d'autant.
+const COVERED: f32 = 0.445;
 
 /// Rectangle orienté qui résume les points d'une petite zone.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,6 +60,13 @@ pub struct Shell {
     rim: Vec<Vec3>,
 }
 
+/// Rectangle qui va d'un centre de point à l'autre.
+struct Draft {
+    patch: Patch,
+    /// Coins opposés de ce que les points couvrent vraiment.
+    covered: [Vec2; 2],
+}
+
 #[derive(Clone, Copy, Default)]
 struct Heap {
     centre: Vec3,
@@ -84,22 +95,40 @@ impl Shell {
             })
             .collect();
         let mut detail = detail.max(1.0e-4);
-        let mut patches = gather(&points, detail);
-        while patches.len() > MAX_PATCHES {
+        let mut drafts = gather(&points, detail);
+        while drafts.len() > MAX_PATCHES {
             detail *= 1.5;
-            patches = gather(&points, detail);
+            drafts = gather(&points, detail);
         }
         let slack = points.iter().map(|point| point.2).sum::<f32>() / points.len().max(1) as f32;
-        let boxes: Vec<(Aabb, u32)> =
-            patches.iter().zip(0..).map(|(patch, index)| (patch.bounds(slack), index)).collect();
-        let bounds = boxes.iter().fold(Aabb::NOWHERE, |whole, (item, _)| whole.union(item));
-        let extent =
-            patches.iter().fold(Aabb::NOWHERE, |whole, patch| whole.union(&patch.bounds(0.0)));
-        let (sharp, tree) = (Vec::new(), Tree::new(boxes));
-        let rim = rim(&points);
-        let mut shell = Self { patches, sharp, slack, detail, tree, bounds, extent, rim };
+        let rim = rim(&points, slack);
+        let patches = drafts.iter().map(|draft| draft.patch).collect();
+        let mut shell = Self {
+            patches,
+            sharp: Vec::new(),
+            slack,
+            detail,
+            tree: Tree::new(Vec::new()),
+            bounds: Aabb::NOWHERE,
+            extent: Aabb::NOWHERE,
+            rim,
+        };
+        shell.enclose();
         shell.sharp = shell.patches.par_iter().map(|patch| shell.sharp_sides(patch)).collect();
+        shell.patches =
+            drafts.iter().zip(&shell.sharp).map(|(draft, sharp)| draft.finish(*sharp)).collect();
+        shell.enclose();
         shell
+    }
+
+    fn enclose(&mut self) {
+        let grown = |slack: f32| self.patches.iter().map(move |patch| patch.bounds(slack));
+        let whole = |boxes: &mut dyn Iterator<Item = Aabb>| {
+            boxes.fold(Aabb::NOWHERE, |whole, item| whole.union(&item))
+        };
+        let (bounds, extent) = (whole(&mut grown(self.slack)), whole(&mut grown(0.0)));
+        self.tree = Tree::new(grown(self.slack).zip(0..).collect());
+        (self.bounds, self.extent) = (bounds, extent);
     }
 
     fn sharp_sides(&self, patch: &Patch) -> u8 {
@@ -191,14 +220,38 @@ impl Shell {
     }
 }
 
-fn rim(points: &[(Vec3, Vec3, f32)]) -> Vec<Vec3> {
+fn rim(points: &[(Vec3, Vec3, f32)], size: f32) -> Vec<Vec3> {
     let stride = points.len().div_ceil(EXAMINED).max(1);
     let farthest = |way: Vec3| {
-        let ahead = |spot: &Vec3| spot.dot(way);
-        let spots = points.iter().step_by(stride).map(|point| point.0);
-        spots.max_by(|a, b| ahead(a).total_cmp(&ahead(b)))
+        let ahead = |index: &usize| points[*index].0.dot(way);
+        (0..points.len()).step_by(stride).max_by(|a, b| ahead(a).total_cmp(&ahead(b)))
     };
-    (0..OUTWARD).into_par_iter().filter_map(|index| farthest(spread(index, OUTWARD))).collect()
+    let mut found: Vec<usize> =
+        (0..OUTWARD).into_par_iter().filter_map(|index| farthest(spread(index, OUTWARD))).collect();
+    found.sort_unstable();
+    found.dedup();
+    found.into_par_iter().map(|index| ridge(points, &points[index], size)).collect()
+}
+
+/// Endroit où les faces voisines d'un point se rejoignent, ou le point lui-même s'il n'est pas près
+/// d'une arête : les points d'une arête ou d'un coin sont en retrait.
+fn ridge(points: &[(Vec3, Vec3, f32)], own: &(Vec3, Vec3, f32), size: f32) -> Vec3 {
+    let (mut planes, mut pull, mut is_sharp) = (Mat3::ZERO, Vec3::ZERO, false);
+    for (spot, normal, _) in points {
+        let (gap, turn) = (*spot - own.0, normal.dot(own.1));
+        // Une face opposée est celle de l'autre côté d'une plaque fine.
+        if gap.length_squared() < size * size && turn > -0.5 {
+            is_sharp |= turn < SHARP;
+            planes += Mat3::from_cols(*normal * normal.x, *normal * normal.y, *normal * normal.z);
+            pull += *normal * normal.dot(gap);
+        }
+    }
+    if !is_sharp {
+        return own.0;
+    }
+    let trace = planes.x_axis.x + planes.y_axis.y + planes.z_axis.z;
+    let shift = (planes + Mat3::from_diagonal(Vec3::splat(trace * 1.0e-3))).inverse() * pull;
+    if shift.length_squared() < size * size { own.0 + shift } else { own.0 }
 }
 
 /// Direction numéro `index` parmi `count` bien réparties.
@@ -212,7 +265,7 @@ fn spread(index: usize, count: usize) -> Vec3 {
 
 /// Regroupe les points par case et par orientation dominante, puis ajuste un rectangle sur chaque
 /// groupe.
-fn gather(points: &[(Vec3, Vec3, f32)], detail: f32) -> Vec<Patch> {
+fn gather(points: &[(Vec3, Vec3, f32)], detail: f32) -> Vec<Draft> {
     let key = |(point, normal, _): &(Vec3, Vec3, f32)| {
         let axis = normal.abs().max_position();
         let cell = (point / detail).floor().clamp(Vec3::splat(-1.0e9), Vec3::splat(1.0e9));
@@ -226,7 +279,7 @@ fn gather(points: &[(Vec3, Vec3, f32)], detail: f32) -> Vec<Patch> {
         heap.normal += point.1 * weight;
         heap.weight += weight;
     }
-    let mut patches: HashMap<(IVec3, u8), (Patch, Vec2, Vec2)> = heaps
+    let mut patches: HashMap<(IVec3, u8), (Patch, [Vec2; 4])> = heaps
         .into_iter()
         .filter_map(|(key, heap)| {
             let mean = heap.normal / heap.weight;
@@ -237,29 +290,46 @@ fn gather(points: &[(Vec3, Vec3, f32)], detail: f32) -> Vec<Patch> {
             let centre = heap.centre / heap.weight;
             let patch = Patch { centre, normal, along, half: Vec2::ZERO };
             let is_sound = centre.is_finite();
-            is_sound.then_some((key, (patch, Vec2::INFINITY, Vec2::NEG_INFINITY)))
+            let (low, high) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+            is_sound.then_some((key, (patch, [low, high, low, high])))
         })
         .collect();
     for point in points {
-        if let Some((patch, low, high)) = patches.get_mut(&key(point)) {
-            let spot = patch.spot(point.0);
+        if let Some((patch, [low, high, from, to])) = patches.get_mut(&key(point)) {
+            let (spot, reach) = (patch.spot(point.0), point.2 * COVERED);
             (*low, *high) = (low.min(spot), high.max(spot));
+            (*from, *to) = (from.min(spot - reach), to.max(spot + reach));
         }
     }
-    let mut patches: Vec<Patch> = patches
+    let mut drafts: Vec<Draft> = patches
         .into_values()
-        .map(|(patch, low, high)| {
+        .map(|(patch, [low, high, from, to])| {
             let middle = (low + high) * 0.5;
-            let centre = patch.at(middle);
-            Patch { centre, half: (high - low) * 0.5, ..patch }
+            let patch = Patch { centre: patch.at(middle), half: (high - low) * 0.5, ..patch };
+            Draft { patch, covered: [from - middle, to - middle] }
         })
         .collect();
     // L'ordre d'une table de hachage change à chaque lancement, pas celui des collisions.
-    patches.sort_unstable_by(|a, b| {
+    drafts.sort_unstable_by(|a, b| {
+        let (a, b) = (&a.patch, &b.patch);
         let by = |axis: usize| a.centre[axis].total_cmp(&b.centre[axis]);
         by(0).then(by(1)).then(by(2)).then(a.normal.x.total_cmp(&b.normal.x))
     });
-    patches
+    drafts
+}
+
+impl Draft {
+    /// Prolonge les côtés saillants jusqu'au bord des points. Les autres touchent un voisin.
+    fn finish(&self, sharp: u8) -> Patch {
+        let (mut low, mut high) = (-self.patch.half, self.patch.half);
+        let [from, to] = self.covered;
+        for (side, _) in SIDES.iter().zip(0..).filter(|(_, bit)| sharp >> bit & 1 == 1) {
+            low = Vec2::select(side.cmplt(Vec2::ZERO), from, low);
+            high = Vec2::select(side.cmpgt(Vec2::ZERO), to, high);
+        }
+        let centre = self.patch.at((low + high) * 0.5);
+        Patch { centre, half: (high - low) * 0.5, ..self.patch }
+    }
 }
 
 impl Patch {
