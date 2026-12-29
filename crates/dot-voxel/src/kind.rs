@@ -80,7 +80,7 @@ impl Kind {
             ..Material::new("eau")
         };
         let look =
-            Look::Liquid { material, shallow: [46, 88, 80], deep: [8, 28, 36], clarity: 2.2 };
+            Look::Liquid { material, shallow: [50, 136, 130], deep: [8, 32, 44], clarity: 2.4 };
         Self { is_solid: false, is_opaque: false, joins: true, ..Self::new(name, look) }
     }
 

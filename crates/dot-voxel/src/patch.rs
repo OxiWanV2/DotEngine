@@ -186,11 +186,13 @@ impl Volume {
                             self.get(chunk.low() + inside - IVec3::Y * *depth) == id
                         })
                         .count() as f32;
-                    let murk = 1.0 - (-(depth + SURFACE) / clarity.max(0.01)).exp();
+                    let murk = |clarity: f32| 1.0 - (-(depth + SURFACE) / clarity.max(0.01)).exp();
+                    // La couleur du large arrive bien après que l'on a cessé de voir le fond.
+                    let tone = murk(clarity * 3.0);
                     let mix =
-                        |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * murk) as u8;
+                        |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * tone) as u8;
                     let [red, green, blue] = [0, 1, 2].map(|part| mix(shallow[part], deep[part]));
-                    let color = [red, green, blue, ((0.3 + 0.7 * murk) * 255.0) as u8];
+                    let color = [red, green, blue, ((0.6 + 0.4 * murk(*clarity)) * 255.0) as u8];
                     let (material, _) = wardrobe.dress(id, kind);
                     let gap = 1.0 / DROPS as f32;
                     for drop in 0..DROPS * DROPS {
