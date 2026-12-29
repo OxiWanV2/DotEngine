@@ -913,9 +913,17 @@ fn material_settings(editor: &mut Editor, ui: &mut Ui) {
     ui.checkbox(&mut new.solid, "Surface fermée")
         .on_hover_text("Les points de dos sont écartés et les petits trous comblés");
     ui.checkbox(&mut new.lit, "Reçoit la lumière");
-    let mut faces_camera = new.facing == Facing::Camera;
-    ui.checkbox(&mut faces_camera, "Points tournés vers l'œil");
-    new.facing = if faces_camera { Facing::Camera } else { Facing::Surface };
+    ui.horizontal(|ui| {
+        ui.label("Points");
+        let names = [
+            (Facing::Surface, "Posés", "Couchés sur la surface"),
+            (Facing::Upright, "Debout", "Verticaux, tournés vers l'œil : herbe, flammes"),
+            (Facing::Camera, "De face", "Toujours tournés vers l'œil"),
+        ];
+        for (facing, name, help) in names {
+            ui.selectable_value(&mut new.facing, facing, name).on_hover_text(help);
+        }
+    });
     if new.name.trim().is_empty() {
         new.name.clone_from(&old.name);
     }

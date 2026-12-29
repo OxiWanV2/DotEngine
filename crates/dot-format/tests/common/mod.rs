@@ -27,6 +27,7 @@ pub fn full_model() -> Model {
         rule: Some("couleur = #ffcc66".into()),
         ..Material::new("flamme")
     });
+    model.materials.push(Material { facing: Facing::Upright, ..Material::new("herbe") });
     model.shapes.push(CustomShape {
         name: "Serif".into(),
         field: (0..SHAPE_RESOLUTION * SHAPE_RESOLUTION).map(|i| (i % 251) as u8).collect(),
