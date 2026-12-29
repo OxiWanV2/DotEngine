@@ -7,6 +7,18 @@ struct Card {
     past_shift: vec3f,
     past_along: vec3f,
     normal: vec4f,
+    // Tirage au sort propre au point.
+    grain: u32,
+}
+
+// L'identifiant d'un point change à chaque image avec l'ordre du tri : on part de sa place dans le
+// modèle.
+fn grain(id: u32) -> u32 {
+    if (id & (LOOSE | GENERATED)) != 0u {
+        return hash(id);
+    }
+    let seed = instances[draws[batches[id / BATCH_DOTS].draw].instance].seed;
+    return hash(point_index(id) ^ hash(seed));
 }
 
 const NORMAL_NONE = 0.0;
@@ -51,8 +63,8 @@ fn is_tile(id: u32) -> bool {
     return is_generated(id) && (surfaces[generated[id & ~GENERATED].surface].flags & CUBE) != 0u;
 }
 
-fn still_card(shift: vec3f, across: vec3f, along: vec3f, normal: vec4f) -> Card {
-    return Card(shift, across, along, shift, along, normal);
+fn still_card(id: u32, shift: vec3f, across: vec3f, along: vec3f, normal: vec4f) -> Card {
+    return Card(shift, across, along, shift, along, normal, grain(id));
 }
 
 fn tile_card(id: u32, found: Dot) -> Card {
@@ -65,7 +77,7 @@ fn tile_card(id: u32, found: Dot) -> Card {
     along[((frame & 7u) + 2u) % 3u] = size;
     let lit = (surfaces[found.surface].flags & LIT) != 0u;
     let normal = vec4f(found.normal, select(NORMAL_UNLIT, NORMAL_LIT, lit));
-    return still_card(vec3f(0.0), turn(instance.now, across), turn(instance.now, along), normal);
+    return still_card(id, vec3f(0.0), turn(instance.now, across), turn(instance.now, along), normal);
 }
 
 // Un point debout garde son pied au sol : sa tête suit le vent et l'observateur en fait le tour.
@@ -76,8 +88,11 @@ fn upright_card(id: u32, found: Dot, normal: vec4f) -> Card {
     // Vu de dessus, il se couche peu à peu pour ne pas se réduire à un trait.
     let steep = dot(direction, axis);
     let along = normalize(mix(axis, view.up.xyz, steep * steep * steep * steep));
-    let across = normalize(cross(direction, along)) * select(1.0, -1.0, (hash(id) & 1u) != 0u);
-    var card = still_card(vec3f(0.0), across * found.radius, along * found.radius, normal);
+    let across = normalize(cross(direction, along)) * found.radius;
+    var card = still_card(id, vec3f(0.0), across, along * found.radius, normal);
+    if (card.grain & 1u) != 0u {
+        card.across = -across;
+    }
     if (surface.flags & SWAYS) != 0u && surface.strength > 0.0 {
         let place = found.position + view.anchor;
         let bend = sway(place, view.time) * surface.strength * 0.5;
@@ -98,7 +113,7 @@ fn cube_normal(id: u32, found: Dot, direction: vec3f) -> vec3f {
     if all <= 0.0 {
         return -direction;
     }
-    let pick = unit(hash(id)) * all;
+    let pick = unit(grain(id)) * all;
     let axis = select(select(2u, 1u, pick < shares.x + shares.y), 0u, pick < shares.x);
     return found.axes[axis] * -sign(dot(found.axes[axis], direction));
 }
@@ -150,7 +165,7 @@ fn quad_card(id: u32, found: Dot) -> Card {
         across = stretch(across, uphill, most);
         along = stretch(along, uphill, most);
     }
-    return still_card(shift, across, along, normal);
+    return still_card(id, shift, across, along, normal);
 }
 
 // Opacité de la police en un point de la vignette.
@@ -170,14 +185,14 @@ fn coverage(spot: vec2f, flags: u32, pixels: f32) -> f32 {
 }
 
 // Tramage : bruit de gradient entrelacé, décalé à chaque image et pour chaque point.
-fn threshold(pixel: vec2f, id: u32) -> f32 {
+fn threshold(pixel: vec2f, grain: u32) -> f32 {
     let frame = f32(view.frame % 64u * (view.flags >> 1u & 1u));
     let noise = fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
-    return fract(noise + 0.618034 * frame + unit(hash(id)));
+    return fract(noise + 0.618034 * frame + unit(grain));
 }
 
-fn is_opaque(pixel: vec2f, id: u32, opacity: f32) -> bool {
-    return opacity >= 1.0 || opacity > threshold(pixel, id);
+fn is_opaque(pixel: vec2f, grain: u32, opacity: f32) -> bool {
+    return opacity >= 1.0 || opacity > threshold(pixel, grain);
 }
 
 fn is_wavy(surface: Surface, normal: vec4f) -> bool {
@@ -185,9 +200,9 @@ fn is_wavy(surface: Surface, normal: vec4f) -> bool {
 }
 
 // Vrai si un pixel couvert reçoit bien de l'encre, une fois l'opacité de la matière tramée.
-fn is_inked(pixel: vec2f, id: u32, surface: Surface, cover: f32, normal: vec4f, place: vec3f) -> bool {
+fn is_inked(pixel: vec2f, grain: u32, surface: Surface, cover: f32, normal: vec4f, place: vec3f) -> bool {
     if !is_wavy(surface, normal) {
-        return is_opaque(pixel, id, cover * surface.alpha);
+        return is_opaque(pixel, grain, cover * surface.alpha);
     }
     // Une eau rasante renvoie la lumière au lieu de la laisser traverser.
     let grazing = max(-dot(normal.xyz, sight(place)), 0.0);
@@ -207,14 +222,14 @@ fn bulge(depth: f32, away: f32, radius: f32) -> f32 {
 }
 
 // Profondeur d'une surface pleine en un point de sa vignette.
-fn bulged_depth(depth: f32, flags: u32, pixel: vec2f, id: u32, spot: vec2f, radius: f32) -> f32 {
+fn bulged_depth(depth: f32, flags: u32, pixel: vec2f, grain: u32, spot: vec2f, radius: f32) -> f32 {
     if (flags & SOLID) == 0u {
         return depth;
     }
     var away = dot(spot, spot);
     if (flags & ROUND) != 0u && (view.flags & VIEW_STOCHASTIC) != 0u {
         // Les bords tramés se fondent une fois plusieurs images accumulées.
-        away += 0.9 * threshold(pixel, id);
+        away += 0.9 * threshold(pixel, grain);
     }
     return bulge(depth, away, radius);
 }

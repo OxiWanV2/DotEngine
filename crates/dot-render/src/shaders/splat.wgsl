@@ -10,6 +10,7 @@ struct Splat {
     @location(4) @interpolate(flat) id: u32,
     @location(5) @interpolate(flat) pixels: f32,
     @location(6) @interpolate(flat) radius: f32,
+    @location(7) @interpolate(flat) grain: u32,
 }
 
 struct Buffers {
@@ -110,17 +111,18 @@ fn emit(id: u32, found: Dot, card: Card, spot: vec2f) -> Splat {
     out.id = id;
     out.pixels = found.pixels;
     out.radius = found.radius;
+    out.grain = card.grain;
     return out;
 }
 
 // Une face d'un cube, numérotée comme dans `open_faces`.
-fn face_card(found: Dot, face: u32) -> Card {
+fn face_card(id: u32, found: Dot, face: u32) -> Card {
     let outward = found.axes[face % 3u] * select(1.0, -1.0, face >= 3u);
     let across = found.axes[(face + 1u) % 3u] * found.radius;
     let along = found.axes[(face + 2u) % 3u] * found.radius;
     let lit = (surfaces[found.surface].flags & LIT) != 0u;
     let normal = vec4f(outward, select(NORMAL_UNLIT, NORMAL_LIT, lit));
-    return still_card(outward * found.radius, across, along, normal);
+    return still_card(id, outward * found.radius, across, along, normal);
 }
 
 fn corner_spot(corner: u32) -> vec2f {
@@ -138,7 +140,7 @@ fn quad(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32)
 fn cube(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
     let id = list[index] & ~SIDE_MASK;
     let found = fetch(id);
-    let card = face_card(found, (list[index] & SIDE_MASK) >> SIDE_SHIFT);
+    let card = face_card(id, found, (list[index] & SIDE_MASK) >> SIDE_SHIFT);
     return emit(id, found, card, corner_spot(corner));
 }
 
@@ -179,12 +181,12 @@ fn paint(in: Splat) -> Bulged {
     } else {
         cover = coverage(in.spot, surface.flags, in.pixels);
     }
-    if !is_inked(in.clip.xy, in.id, surface, cover, in.normal, place_of(in)) {
+    if !is_inked(in.clip.xy, in.grain, surface, cover, in.normal, place_of(in)) {
         discard;
     }
     var depth = in.clip.z;
     if !is_square {
-        depth = bulged_depth(depth, surface.flags, in.clip.xy, in.id, in.spot, in.radius);
+        depth = bulged_depth(depth, surface.flags, in.clip.xy, in.grain, in.spot, in.radius);
     }
     return finish(in, surface, depth);
 }
@@ -210,7 +212,7 @@ fn reveal(@builtin(position) pixel: vec4f) -> Bulged {
 @fragment
 fn paint_cube(in: Splat) -> Buffers {
     let surface = surfaces[surface_of(in.id)];
-    if !is_opaque(in.clip.xy, in.id, surface.alpha) {
+    if !is_opaque(in.clip.xy, in.grain, surface.alpha) {
         discard;
     }
     return fill_buffers(in);
@@ -221,6 +223,7 @@ struct Shade {
     @location(0) spot: vec2f,
     @location(1) @interpolate(flat) id: u32,
     @location(2) @interpolate(flat) pixels: f32,
+    @location(3) @interpolate(flat) grain: u32,
 }
 
 fn shadow_corner(id: u32, found: Dot, card: Card, corner: u32) -> Shade {
@@ -229,7 +232,7 @@ fn shadow_corner(id: u32, found: Dot, card: Card, corner: u32) -> Shade {
     var clip = view.clip * vec4f(place, 1.0);
     // Un obstacle situé avant le volume couvert projette quand même son ombre.
     clip.z = min(clip.z, clip.w);
-    return Shade(clip, spot, id, found.pixels);
+    return Shade(clip, spot, id, found.pixels, card.grain);
 }
 
 @vertex
@@ -251,7 +254,7 @@ fn quad_shadow(@builtin(vertex_index) corner: u32, @builtin(instance_index) inde
 fn cube_shadow(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Shade {
     let id = list[index] & ~SIDE_MASK;
     let found = fetch(id);
-    return shadow_corner(id, found, face_card(found, (list[index] & SIDE_MASK) >> SIDE_SHIFT), corner);
+    return shadow_corner(id, found, face_card(id, found, (list[index] & SIDE_MASK) >> SIDE_SHIFT), corner);
 }
 
 @fragment
@@ -261,7 +264,7 @@ fn paint_shadow(in: Shade) {
     if (surface.flags & CUBE) == 0u || in.pixels <= CUBE_PIXELS {
         opacity *= coverage(in.spot, surface.flags, in.pixels);
     }
-    if !is_opaque(in.clip.xy, in.id, opacity) {
+    if !is_opaque(in.clip.xy, in.grain, opacity) {
         discard;
     }
 }

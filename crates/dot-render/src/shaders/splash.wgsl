@@ -34,11 +34,11 @@ fn splash(id: u32, found: Dot) -> bool {
             }
             let cover = coverage(spot, surface.flags, found.pixels);
             let place = found.position + card.shift + card.across * spot.x + card.along * spot.y;
-            if cover <= 0.0 || !is_inked(pixel, id, surface, cover, card.normal, place) {
+            if cover <= 0.0 || !is_inked(pixel, card.grain, surface, cover, card.normal, place) {
                 continue;
             }
             let exact = dot(print.depth, vec3f(1.0, spot));
-            let depth = bulged_depth(exact, surface.flags, pixel, id, spot, found.radius);
+            let depth = bulged_depth(exact, surface.flags, pixel, card.grain, spot, found.radius);
             if exact > 0.0 && exact <= 1.0 && depth > 0.0 {
                 let mark = (u64(bitcast<u32>(depth)) << 32u) | u64(id);
                 atomicMax(&canvas[u32(y) * u32(view.size.x) + u32(x)], mark);
