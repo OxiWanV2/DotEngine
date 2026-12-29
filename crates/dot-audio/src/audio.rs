@@ -419,7 +419,11 @@ impl Audio {
         let (found, search) = sync_channel(1);
         let mixer = self.mixer.clone();
         let opening = std::thread::Builder::new().name("haut-parleurs".into());
-        if opening.spawn(move || found.send(Output::open(&mixer))).is_ok() {
+        let open = move || {
+            // L'échec ne dit qu'une chose : le jeu s'est arrêté entre-temps.
+            let _ = found.send(Output::open(&mixer));
+        };
+        if opening.spawn(open).is_ok() {
             speakers.search = Some(search);
         }
     }
