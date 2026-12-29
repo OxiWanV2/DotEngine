@@ -1,0 +1,29 @@
+[package]
+name = "dot-editor"
+description = "Éditeur de modèles en points de DotEngine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+dot-core.workspace = true
+dot-format.workspace = true
+dot-import.workspace = true
+dot-material.workspace = true
+dot-render.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+glam.workspace = true
+log.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+winit.workspace = true
+
+[lints]
+workspace = true
