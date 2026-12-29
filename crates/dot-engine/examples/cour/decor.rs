@@ -61,6 +61,7 @@ color = mix(#ff8a2b, #ffd58a, noise(p * 30, 2))
 emission = 14";
 
 pub struct Prop {
+    pub name: &'static str,
     pub model: ModelId,
     pub solid: Solid,
     pub mass: f32,
@@ -69,6 +70,7 @@ pub struct Prop {
 impl Prop {
     pub fn at(&self, x: f64, y: f64, z: f64) -> Object {
         Object::new(self.model, Transform::at(DVec3::new(x, y, z)))
+            .named(self.name)
             .solid(self.solid.clone())
             .body(Body::with_mass(self.mass))
     }
@@ -332,10 +334,11 @@ pub fn paving() -> Model {
 /// Envoie un modèle au GPU avec la forme et la masse de ce qu'il représente.
 pub fn prop(
     engine: &mut Engine,
+    name: &'static str,
     model: &Model,
     solid: Solid,
     mass: f32,
 ) -> dot_engine::Result<Prop> {
     let model = engine.add_model(model)?;
-    Ok(Prop { model, solid, mass })
+    Ok(Prop { name, model, solid, mass })
 }

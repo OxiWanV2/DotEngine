@@ -5,8 +5,10 @@
 //! ```
 //!
 //! Avec `--capture image.png`, la démo joue quelques secondes sans fenêtre puis enregistre une image.
+//! Avec `--capture son.wav`, elle enregistre ce qui s'est entendu.
 
 mod decor;
+mod noises;
 
 use std::collections::VecDeque;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -15,6 +17,7 @@ use std::time::Instant;
 use decor::{DOMINO, LIFT, PLANK, Prop, WALL, YARD};
 use dot_engine::prelude::*;
 use dot_engine::render::Settings;
+use noises::Noises;
 
 const EYES: f64 = 1.62;
 const WALKING: f32 = 3.6;
@@ -28,6 +31,7 @@ Clic gauche : lancer
 Clic droit : attraper, lâcher
 Molette : changer d'objet
 F : ralenti   R : tout ranger
+M : couper le son
 Échap : menu   H : cacher l'aide";
 
 struct Court {
@@ -37,7 +41,7 @@ struct Court {
     pitch: f32,
     /// Hauteur des yeux, qui adoucit la montée des marches.
     eyes: Option<f64>,
-    ammunition: [(&'static str, Prop); 3],
+    ammunition: [Prop; 3],
     choice: usize,
     domino: Prop,
     plank: Prop,
@@ -46,6 +50,7 @@ struct Court {
     held: Option<ObjectId>,
     dust: EffectId,
     pollen: EffectId,
+    noises: Noises,
     shows_help: bool,
     last: Instant,
     pace: f32,
@@ -62,15 +67,15 @@ impl Game for Court {
         let boxed = decor::crate_model();
         let barrel = decor::barrel();
         let ammunition = [
-            ("caisse", decor::prop(engine, &boxed, Solid::cuboid(Vec3::splat(0.6)), 14.0)?),
-            ("tonneau", decor::prop(engine, &barrel, Solid::detailed(&barrel, 0.09), 25.0)?),
-            ("boulet", {
+            decor::prop(engine, "caisse", &boxed, Solid::cuboid(Vec3::splat(0.6)), 14.0)?,
+            decor::prop(engine, "tonneau", &barrel, Solid::detailed(&barrel, 0.09), 25.0)?,
+            {
                 let solid = Solid { bounce: 0.25, ..Solid::ball(0.22) };
-                decor::prop(engine, &decor::ball(), solid, 60.0)?
-            }),
+                decor::prop(engine, "boulet", &decor::ball(), solid, 60.0)?
+            },
         ];
-        let domino = decor::prop(engine, &decor::domino(), Solid::cuboid(DOMINO), 45.0)?;
-        let plank = decor::prop(engine, &decor::plank(), Solid::cuboid(PLANK), 30.0)?;
+        let domino = decor::prop(engine, "domino", &decor::domino(), Solid::cuboid(DOMINO), 45.0)?;
+        let plank = decor::prop(engine, "planche", &decor::plank(), Solid::cuboid(PLANK), 30.0)?;
 
         let walker = Walker { strength: 420.0, ..Walker::default() };
         let start = Transform::at(DVec3::new(0.0, 0.0, 9.5));
@@ -119,6 +124,7 @@ impl Game for Court {
             held: None,
             dust: engine.particles.add(dust),
             pollen: engine.particles.add(pollen),
+            noises: Noises::new(engine, lift),
             shows_help: true,
             last: Instant::now(),
             pace: 0.0,
@@ -135,8 +141,8 @@ impl Game for Court {
         let wants_jump = engine.input.pressed(Key::Space) || engine.input.pressed(Pad::South);
         if let Some(walker) = &mut engine.world[self.hero].walker {
             walker.wish = turn * Vec3::new(wish.x, 0.0, -wish.y) * speed;
-            if wants_jump {
-                walker.jump(1.1);
+            if wants_jump && walker.jump(1.1) {
+                self.noises.jump(&mut engine.audio);
             }
         }
         if engine.world[self.hero].transform.position.y < -30.0 {
@@ -154,6 +160,7 @@ impl Game for Court {
         if engine.window.captures_mouse {
             self.handle(engine);
         }
+        self.noises.step(engine, self.hero);
         let puffs: Vec<_> = engine.world.space.shocks().iter().copied().take(24).collect();
         for shock in puffs.iter().filter(|shock| shock.speed > 1.6) {
             engine.particles.burst(self.dust, shock.point, (shock.speed * 1.5).min(14.0) as u32);
@@ -176,6 +183,10 @@ impl Game for Court {
         if engine.input.pressed(Key::KeyF) {
             engine.clock.speed = if engine.clock.speed < 1.0 { 1.0 } else { 0.15 };
         }
+        if engine.input.pressed(Key::KeyM) {
+            engine.audio.volume = 1.0 - engine.audio.volume;
+        }
+        engine.audio.speed = engine.clock.speed.max(0.35);
         if engine.window.captures_mouse {
             let motion = engine.input.motion() * 0.0022
                 - engine.input.stick(Side::Right) * Vec2::new(-1.0, 1.0) * elapsed * 2.8;
@@ -193,6 +204,7 @@ impl Game for Court {
         }
         .with_fov(68.0);
         engine.particles.stream(self.pollen, feet + DVec3::Y * 2.0, 22.0, elapsed.min(0.1));
+        self.noises.frame(engine, self.lift);
         self.draw_hud(engine);
     }
 }
@@ -212,7 +224,7 @@ impl Court {
         for id in self.placed.drain(..).chain(self.thrown.drain(..)) {
             engine.world.remove(id);
         }
-        let (boxed, barrel) = (&self.ammunition[0].1, &self.ammunition[1].1);
+        let (boxed, barrel) = (&self.ammunition[0], &self.ammunition[1]);
         let mut objects = Vec::new();
         // Une pyramide sur la terrasse.
         for level in 0..5 {
@@ -283,6 +295,7 @@ impl Court {
             let momentum =
                 engine.world[self.hero].walker.as_ref().map_or(Vec3::ZERO, |hero| hero.velocity);
             let velocity = forward * THROW + momentum;
+            self.noises.throw(&mut engine.audio);
             if let Some(id) = self.held.take() {
                 if let Some(body) = &mut engine.world[id].body {
                     body.velocity = velocity;
@@ -293,7 +306,7 @@ impl Court {
             let filter = Filter::default();
             let free = engine.world.space.sweep(head, 0.35, forward * 1.1, &filter);
             let start = head + (forward * free.map_or(1.1, |hit| hit.distance)).as_dvec3();
-            let mut object = self.ammunition[self.choice].1.at(start.x, start.y, start.z);
+            let mut object = self.ammunition[self.choice].at(start.x, start.y, start.z);
             object.transform.rotation = Quat::from_rotation_y(self.yaw);
             if let Some(body) = &mut object.body {
                 body.velocity = velocity;
@@ -339,7 +352,7 @@ impl Court {
         let hud = &mut engine.hud;
         let small = Style::default();
         let bottom = Style::default().anchored(Anchor::BottomLeft);
-        let name = self.ammunition[self.choice].0;
+        let name = self.ammunition[self.choice].name;
         hud.text(hud.at(Anchor::BottomLeft, 8.0), &format!("Lancer : {name}"), &bottom);
         if self.shows_help {
             hud.text(Vec2::splat(8.0), HELP, &small);
@@ -452,6 +465,7 @@ fn main() -> Result<(), Failure> {
     }
     let file = arguments.next().unwrap_or_else(|| "cour.png".into());
     let mut play = Headless::<Court>::start(Config { size: (1920, 1080), ..config })?;
+    play.engine.audio.record();
     play.play(1.0);
     for _ in 0..3 {
         play.engine.input.press(Button::Left);
@@ -459,7 +473,12 @@ fn main() -> Result<(), Failure> {
         play.engine.input.release(Button::Left);
         play.play(0.35);
     }
-    play.shoot()?.save(&file)?;
+    if file.ends_with(".wav") {
+        play.play(3.0);
+        std::fs::write(&file, play.engine.audio.take_recording().to_wav())?;
+    } else {
+        play.shoot()?.save(&file)?;
+    }
     println!("{file} : {} objets, {:?}", play.engine.world.len(), play.engine.renderer.stats());
     Ok(())
 }

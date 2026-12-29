@@ -90,7 +90,7 @@ impl Models {
 
     /// Un nom de ressource peut venir d'un niveau ou d'un mod : il ne doit jamais désigner un
     /// fichier situé ailleurs.
-    fn resolve(&self, file: &Path) -> Result<PathBuf> {
+    pub(crate) fn resolve(&self, file: &Path) -> Result<PathBuf> {
         let is_inside = file.components().all(|part| matches!(part, Component::Normal(_)));
         if !is_inside || file.as_os_str().is_empty() {
             return Err(EngineError::Path(file.into()));

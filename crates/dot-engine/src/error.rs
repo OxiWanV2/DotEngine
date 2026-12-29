@@ -1,6 +1,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use dot_audio::SoundError;
 use dot_format::FormatError;
 use dot_render::RenderError;
 
@@ -11,6 +12,8 @@ pub enum EngineError {
     Render(#[from] RenderError),
     #[error("modèle « {path} » illisible : {source}", path = path.display())]
     Model { path: PathBuf, source: FormatError },
+    #[error("son « {path} » illisible : {source}", path = path.display())]
+    Sound { path: PathBuf, source: SoundError },
     #[error("chemin « {} » refusé : il doit rester dans le dossier des ressources", .0.display())]
     Path(PathBuf),
     #[error("fenêtre impossible à ouvrir : {0}")]
