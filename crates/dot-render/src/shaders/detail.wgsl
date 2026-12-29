@@ -146,7 +146,7 @@ fn read_parent(id: u32, face: u32) -> Parent {
     parent.curvature = origin.curvature;
     parent.is_cube = (surface.flags & CUBE) != 0u;
     if parent.is_cube {
-        parent.faces = points[node.first * 3u - 2u * (offset + 1u)] & 63u;
+        parent.faces = open_faces(node, offset);
         parent.radius = 0.5 * select(origin.size, surface.size, surface.size > 0.0);
         parent.normal = axis_of(face);
         parent.across = axis_of((face + 1u) % 3u);

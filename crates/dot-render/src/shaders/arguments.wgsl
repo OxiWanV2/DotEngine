@@ -76,5 +76,5 @@ fn prepare_evaluate() {
 @compute @workgroup_size(1)
 fn prepare_draws() {
     arguments.quads = vec4u(4u, min(counters.quads, room.dots), 0u, 0u);
-    arguments.cubes = vec4u(18u, min(counters.cubes, room.dots), 0u, 0u);
+    arguments.cubes = vec4u(4u, min(counters.cubes, room.dots), 0u, 0u);
 }

@@ -12,7 +12,10 @@
 @group(1) @binding(4) var<storage, read> loose: array<Loose>;
 
 // En dessous, une police cube ne se distingue plus d'un disque de même surface.
-const CUBE_PIXELS = 2.5;
+const CUBE_PIXELS = 1.0;
+// Dans la liste des cubes, la face à dessiner occupe trois bits de l'identifiant.
+const SIDE_SHIFT = 27u;
+const SIDE_MASK = 7u << SIDE_SHIFT;
 
 // État d'un point avant la règle de sa matière.
 struct Origin {
@@ -36,6 +39,8 @@ struct Dot {
     surface: u32,
     has_normal: bool,
     kept: bool,
+    // Élargi pour couvrir des voisins absents.
+    is_wide: bool,
 }
 
 fn move_point(rows: mat3x4f, p: vec3f) -> vec3f {
@@ -94,6 +99,30 @@ fn read_origin(node: Node, offset: u32) -> Origin {
     return origin;
 }
 
+// Faces dégagées d'un cube : un bit pour +X, +Y, +Z, puis pour les faces opposées.
+fn open_faces(node: Node, offset: u32) -> u32 {
+    return points[node.first * 3u - 2u * (offset + 1u)] & 63u;
+}
+
+fn faces_of(id: u32) -> u32 {
+    if (id & LOOSE) != 0u {
+        return 0u;
+    }
+    let batch = batches[id / BATCH_DOTS];
+    return open_faces(nodes[draws[batch.draw].node], batch.first + id % BATCH_DOTS);
+}
+
+// Pour chaque axe d'un cube, la part de l'image prise par la face que l'on voit. Une face cachée
+// par un voisin n'en prend pas.
+fn face_shares(id: u32, found: Dot) -> vec3f {
+    let along = sight(found.position) * found.axes;
+    let faces = select(faces_of(id), 0u, found.is_wide);
+    let above = vec3<bool>((vec3u(faces) & vec3u(1u, 2u, 4u)) != vec3u(0u));
+    let below = vec3<bool>((vec3u(faces) & vec3u(8u, 16u, 32u)) != vec3u(0u));
+    let is_open = select(above, below, along > vec3f(0.0));
+    return select(vec3f(0.0), abs(along), is_open | vec3<bool>(faces == 0u));
+}
+
 // Écart d'un point avec sa place au repos. `foot` est sa hauteur au-dessus de l'origine de son
 // modèle : le pied reste en place, et le balancement est entier à partir d'une unité.
 fn displacement(surface: Surface, position: vec3f, normal: vec3f, foot: f32, time: f32) -> vec3f {
@@ -148,6 +177,7 @@ fn fetch(id: u32) -> Dot {
     let fill = min(exact * 0.5 / node.finest, 1.0);
     let gap = select(0.0, spacing + 0.7 * node.finest, spacing > 0.8 * node.finest);
     found.radius = max(exact * 0.5, fill * gap) * instance.scale;
+    found.is_wide = fill * gap > exact * 0.5;
     found.pixels = found.radius * ratio;
 
     found.has_normal = (b >> 16u) != NO_NORMAL;

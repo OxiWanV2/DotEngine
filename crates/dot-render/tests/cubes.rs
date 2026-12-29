@@ -7,7 +7,9 @@ use commun::*;
 use dot_core::Transform;
 use dot_core::voxel::voxel_model;
 use dot_format::{Material, Model};
-use dot_render::{Camera, Canvas, Environment, Image, Instance, Prepared, Renderer, Scene};
+use dot_render::{
+    Camera, Canvas, Environment, Image, Instance, Prepared, Renderer, Scene, Settings,
+};
 use glam::{DVec3, IVec3, Quat, Vec3, dvec3};
 
 const BACKGROUND: Vec3 = Vec3::new(1.0, 0.0, 1.0);
@@ -116,4 +118,38 @@ fn les_vides_d_une_regle_laissent_voir_derriere() {
     let full = share(&show(&mut renderer, &whole, camera, Transform::default()), is_red);
     let half = share(&show(&mut renderer, &model, camera, Transform::default()), is_red);
     assert!((half / full - 0.5).abs() < 0.02, "{half} pour {full}");
+}
+
+/// De loin comme vus du soleil, les cubes sont simplifiés : ils ne doivent pas pour autant ombrer le
+/// sol dont ils font partie.
+#[test]
+fn un_sol_plat_ne_se_fait_pas_d_ombre() {
+    let Some(gpu) = open() else { return };
+    let mut floor = block(IVec3::new(96, 1, 96), "color = #b0b0b0");
+    floor.materials[0].lit = true;
+    let floor = Prepared::new(&floor).unwrap();
+    let camera = Camera::looking_at(dvec3(48.0, 60.0, 50.0), dvec3(48.0, 0.0, 48.0)).with_fov(50.0);
+    let suns = [Vec3::new(0.5, 0.62, 0.31), Vec3::new(0.2, 1.0, -0.1), Vec3::new(-0.6, 0.3, 0.5)];
+    let sides = [2048, 512, 256, 128, 64];
+    for (shadow_size, direction) in sides.into_iter().flat_map(|side| suns.map(|sun| (side, sun))) {
+        let settings = Settings { shadow_distance: 90.0, shadow_size, ..settings() };
+        let mut renderer = Renderer::new(&gpu, Canvas::FORMAT, settings);
+        let id = renderer.add_prepared(&floor).unwrap();
+        let mut scene = Scene {
+            camera,
+            instances: vec![Instance::new(id, Transform::default())],
+            ..Default::default()
+        };
+        scene.environment.occlusion = 0.0;
+        scene.environment.sun.direction = direction;
+        let mut lights = |shadows: bool| -> Vec<f32> {
+            scene.environment.sun.shadows = shadows;
+            let image = shoot(&mut renderer, &scene, 6);
+            image.pixels.as_chunks::<4>().0.iter().map(|pixel| luminance(*pixel)).collect()
+        };
+        let (shaded, open) = (lights(true), lights(false));
+        let is_darker = |(shaded, open): &(&f32, &f32)| **shaded < **open * 0.9;
+        let part = shaded.iter().zip(&open).filter(is_darker).count() as f32 / open.len() as f32;
+        assert!(part < 1.0e-3, "sur {shadow_size} texels, {part} du sol dans l'ombre");
+    }
 }

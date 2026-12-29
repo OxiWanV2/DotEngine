@@ -161,6 +161,19 @@ fn tile_corner(id: u32, found: Dot, spot: vec2f) -> Corner {
     return still_corner(offset, spot, vec4f(found.normal, select(NORMAL_UNLIT, NORMAL_LIT, lit)));
 }
 
+// Un cube réduit à un disque prend l'orientation d'une de ses faces visibles, tirée au sort selon
+// la place qu'elle occupe à l'écran : vus ensemble, ils reçoivent la même lumière que de près.
+fn cube_normal(id: u32, found: Dot, direction: vec3f) -> vec3f {
+    let shares = face_shares(id, found);
+    let all = shares.x + shares.y + shares.z;
+    if all <= 0.0 {
+        return -direction;
+    }
+    let pick = unit(hash(id)) * all;
+    let axis = select(select(2u, 1u, pick < shares.x + shares.y), 0u, pick < shares.x);
+    return found.axes[axis] * -sign(dot(found.axes[axis], direction));
+}
+
 fn quad_corner(id: u32, found: Dot, corner: u32) -> Corner {
     let flags = surfaces[found.surface].flags;
     let spot = vec2f(vec2u(corner & 1u, corner >> 1u)) * 2.0 - 1.0;
@@ -170,7 +183,9 @@ fn quad_corner(id: u32, found: Dot, corner: u32) -> Corner {
     let direction = sight(found.position);
 
     var normal = vec4f(-direction, NORMAL_NONE);
-    if found.has_normal {
+    if (flags & CUBE) != 0u {
+        normal = vec4f(cube_normal(id, found, direction), NORMAL_LIT);
+    } else if found.has_normal {
         // Une surface ouverte se regarde des deux côtés.
         let facing = dot(found.normal, direction) > 0.0 && (flags & SOLID) == 0u;
         normal = vec4f(select(found.normal, -found.normal, facing), NORMAL_LIT);
@@ -195,21 +210,20 @@ fn quad_corner(id: u32, found: Dot, corner: u32) -> Corner {
     }
     let radius = found.radius * select(1.0, extent(flags), (flags & CUBE) != 0u);
     var offset = (across * spot.x + along * spot.y) * radius;
+    if (flags & CUBE) != 0u {
+        // Au centre du cube, le disque serait sous les faces éclairées, donc dans leur ombre.
+        offset -= direction * found.radius;
+    }
     if surfaces[found.surface].relief > 0.0 && found.has_normal && (id & LOOSE) == 0u {
         offset = stretch(offset, normal.xyz, flat_normal(id));
     }
     return still_corner(offset, spot, normal);
 }
 
-fn cube_corner(found: Dot, corner: u32) -> Corner {
-    let direction = sight(found.position);
-    let face = corner / 6u;
-    // Deux triangles : 0 1 2, 2 1 3.
-    let step = corner % 6u;
-    let vertex = select(step, array(2u, 1u, 3u)[step % 3u], step >= 3u);
-    let spot = vec2f(vec2u(vertex & 1u, vertex >> 1u)) * 2.0 - 1.0;
-
-    let outward = found.axes[face] * select(1.0, -1.0, dot(found.axes[face], direction) > 0.0);
+// Une face d'un cube, numérotée comme dans `open_faces`.
+fn cube_corner(found: Dot, face: u32, corner: u32) -> Corner {
+    let spot = vec2f(vec2u(corner & 1u, corner >> 1u)) * 2.0 - 1.0;
+    let outward = found.axes[face % 3u] * select(1.0, -1.0, face >= 3u);
     let offset = outward + found.axes[(face + 1u) % 3u] * spot.x + found.axes[(face + 2u) % 3u] * spot.y;
     let lit = (surfaces[found.surface].flags & LIT) != 0u;
     let normal = vec4f(outward, select(NORMAL_UNLIT, NORMAL_LIT, lit));
@@ -225,9 +239,9 @@ fn quad(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32)
 
 @vertex
 fn cube(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
-    let id = list[index];
+    let id = list[index] & ~SIDE_MASK;
     let found = fetch(id);
-    return emit(id, found, cube_corner(found, corner));
+    return emit(id, found, cube_corner(found, (list[index] & SIDE_MASK) >> SIDE_SHIFT, corner));
 }
 
 // Opacité de la police en un point de la vignette.
@@ -400,9 +414,10 @@ fn quad_shadow(@builtin(vertex_index) corner: u32, @builtin(instance_index) inde
 
 @vertex
 fn cube_shadow(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Shade {
-    let id = list[index];
+    let id = list[index] & ~SIDE_MASK;
     let found = fetch(id);
-    return shadow_corner(id, found, cube_corner(found, corner));
+    let face = (list[index] & SIDE_MASK) >> SIDE_SHIFT;
+    return shadow_corner(id, found, cube_corner(found, face, corner));
 }
 
 @fragment

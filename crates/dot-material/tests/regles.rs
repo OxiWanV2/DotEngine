@@ -4,7 +4,7 @@ use dot_core::pack::{pack_node, unpack};
 use dot_core::rng::Rng;
 use dot_core::voxel::voxel_model;
 use dot_core::{Primitive, build_tree};
-use dot_format::{Dot, MAX_MATERIALS, Material, Model, Shape};
+use dot_format::{Dot, Group, MAX_MATERIALS, Material, Model, Shape};
 use dot_material::{
     Defaults, MAX_COST, MAX_SOURCE, Painted, Program, RuleError, Site, bake, flatten, library,
 };
@@ -489,6 +489,16 @@ fn un_cube_perce_ne_cache_pas_ses_voisins() {
     };
     assert_eq!(faces("color = #ffffff"), (0b11_1110, 255));
     assert_eq!(faces("density = 0.5"), (0b11_1111, 128));
+}
+
+#[test]
+fn deux_groupes_qui_peuvent_s_ecarter_gardent_leur_face_commune() {
+    let mut model = cubes("color = #ffffff", [IVec3::ZERO, IVec3::X, IVec3::X * 2]);
+    model.groups.push(Group::new("porte"));
+    model.dots[2].group = 1;
+    let faces: Vec<u8> =
+        bake(&model).unwrap().unwrap().origins.iter().map(|one| one.faces).collect();
+    assert_eq!(faces, [0b11_1110, 0b11_0111, 0b11_1111]);
 }
 
 #[test]

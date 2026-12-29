@@ -95,10 +95,10 @@ fn bake_with(model: &Model, hides: Option<Hides<'_>>) -> Result<Option<Baked>, M
         return Ok(None);
     }
 
-    let known = hides.is_none().then(|| opaque_cells(model, &rules, &rule_of)).flatten();
-    let among_known =
-        |_: IVec3, neighbour: IVec3| known.as_ref().is_some_and(|cells| cells.contains(neighbour));
-    let hides = hides.unwrap_or(&among_known);
+    let known = match hides {
+        None => opaque_cells(model, &rules, &rule_of),
+        Some(_) => Vec::new(),
+    };
 
     let mut moves = [false; MAX_MATERIALS];
     for dot in model.dots.iter().filter(|dot| !is_cube(dot)) {
@@ -130,7 +130,10 @@ fn bake_with(model: &Model, hides: Option<Hides<'_>>) -> Result<Option<Baked>, M
             let bend = curvature.get(index).copied().unwrap_or(0.0);
             match rule_of[usize::from(dot.material)] {
                 Some(rule) if is_cube(dot) => {
-                    let faces = open_faces(model, dot, hides);
+                    let cells = known.get(usize::from(dot.group));
+                    let among_known =
+                        |_: IVec3, next: IVec3| cells.is_some_and(|cells| cells.contains(next));
+                    let faces = open_faces(model, dot, hides.unwrap_or(&among_known));
                     apply_to_cube(dot, &rules[usize::from(rule)], unit(*seed), faces)
                 }
                 Some(rule) => {
@@ -301,17 +304,20 @@ fn is_cube(dot: &Dot) -> bool {
     dot.shape == Shape::Cube.id()
 }
 
-/// Cases à travers lesquelles on ne voit pas.
-fn opaque_cells(model: &Model, rules: &[Rule], rule_of: &[Option<u16>]) -> Option<Occupancy> {
-    let mut cells = Occupancy::new(model.grid?);
+/// Cases à travers lesquelles on ne voit pas, groupe par groupe : deux groupes peuvent s'écarter.
+fn opaque_cells(model: &Model, rules: &[Rule], rule_of: &[Option<u16>]) -> Vec<Occupancy> {
+    let Some(grid) = model.grid else { return Vec::new() };
+    let mut cells = vec![Occupancy::new(grid); model.groups.len()];
     let is_opaque = |dot: &&Dot| {
         let rule = rule_of[usize::from(dot.material)].map(|rule| &rules[usize::from(rule)]);
         is_cube(dot) && dot.color[3] == u8::MAX && !rule.is_some_and(|rule| rule.program.pierces())
     };
     for dot in model.dots.iter().filter(is_opaque) {
-        cells.insert(cells.cell_of(dot.position.into()));
+        if let Some(cells) = cells.get_mut(usize::from(dot.group)) {
+            cells.insert(cells.cell_of(dot.position.into()));
+        }
     }
-    Some(cells)
+    cells
 }
 
 fn open_faces(model: &Model, dot: &Dot, hides: Hides<'_>) -> u8 {

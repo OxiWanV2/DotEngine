@@ -169,7 +169,7 @@ impl ViewBuffers {
 impl Raster {
     pub fn new(gpu: &Gpu, settings: &Settings) -> Self {
         let device = &gpu.device;
-        use PrimitiveTopology::{TriangleList, TriangleStrip};
+        use PrimitiveTopology::TriangleStrip;
         use Slot::*;
         let both = COMPUTE | DRAW;
         let world_layout =
@@ -234,9 +234,9 @@ impl Raster {
             prepare_detail: prepare("prepare_detail"),
             prepare_evaluate: prepare("prepare_evaluate"),
             quads: paint("quad", "paint", TriangleStrip, &targets),
-            cubes: paint("cube", "paint_cube", TriangleList, &targets),
+            cubes: paint("cube", "paint_cube", TriangleStrip, &targets),
             quads_depth: paint("quad_shadow", "paint_shadow", TriangleStrip, &[]),
-            cubes_depth: paint("cube_shadow", "paint_shadow", TriangleList, &[]),
+            cubes_depth: paint("cube_shadow", "paint_shadow", TriangleStrip, &[]),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("polices"),
                 mag_filter: wgpu::FilterMode::Linear,
