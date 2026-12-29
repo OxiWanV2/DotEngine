@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use glam::{IVec3, Vec3};
+use rayon::prelude::*;
 
 const EMPTY: u32 = u32::MAX;
 /// Produit scalaire des normales à partir duquel deux points couvrent la même surface.
@@ -143,5 +146,97 @@ impl PoissonSet {
         for Placed { point, normal, .. } in points {
             self.insert(point, normal);
         }
+    }
+}
+
+/// Côté d'un carreau, en rayons.
+const TILE: f32 = 20.0;
+
+/// Points d'un même carreau : sa case, et leur numéro.
+type Run<'a> = &'a [([i32; 3], u32)];
+
+/// Le même ensemble rangé par carreaux, pour examiner beaucoup de points à la fois.
+pub(crate) struct TiledSet {
+    radius: f32,
+    tiles: BTreeMap<[i32; 3], PoissonSet>,
+}
+
+impl TiledSet {
+    pub fn new(radius: f32, known: &PoissonSet) -> Self {
+        let mut all = Self { radius, tiles: BTreeMap::new() };
+        for placed in &known.points {
+            let tile = all.tiles.entry(all.tile_of(placed.point).to_array());
+            tile.or_insert_with(|| PoissonSet::new(radius, 256))
+                .insert(placed.point, placed.normal);
+        }
+        all
+    }
+
+    fn tile_of(&self, point: Vec3) -> IVec3 {
+        cell_at(point / (self.radius * TILE))
+    }
+
+    /// Garde les points assez loin de tous les précédents, et les rend.
+    pub fn extend(&mut self, places: Vec<(Vec3, Vec3)>, reach: f32) -> Vec<(Vec3, Vec3)> {
+        let mut sorted: Vec<([i32; 3], u32)> = places
+            .par_iter()
+            .zip(0u32..places.len() as u32)
+            .map(|((place, _), index)| (self.tile_of(*place).to_array(), index))
+            .collect();
+        sorted.par_sort_unstable();
+        let runs: Vec<Run<'_>> = sorted.chunk_by(|a, b| a.0 == b.0).collect();
+
+        let mut kept = Vec::new();
+        // Deux carreaux du même tour ne se touchent jamais : chacun voit ses voisins figés.
+        for turn in 0..8 {
+            let is_due = |run: &&Run<'_>| {
+                let [x, y, z] = run[0].0.map(|value| value & 1);
+                x | y << 1 | z << 2 == turn
+            };
+            let mut due: Vec<(Run<'_>, PoissonSet)> = runs
+                .iter()
+                .filter(is_due)
+                .map(|run| {
+                    let own = self.tiles.remove(&run[0].0);
+                    (*run, own.unwrap_or_else(|| PoissonSet::new(self.radius, 256)))
+                })
+                .collect();
+            let fresh: Vec<Vec<(Vec3, Vec3)>> = due
+                .par_iter_mut()
+                .map(|(run, own)| {
+                    let mut fresh = Vec::new();
+                    let around = self.around(run[0].0.into());
+                    for (_, index) in run.iter() {
+                        let (place, normal) = places[*index as usize];
+                        let is_free = own.is_free(place, normal, reach)
+                            && around.iter().all(|(low, high, set)| {
+                                let gap = place.clamp(*low, *high).distance_squared(place);
+                                gap >= reach * reach || set.is_free(place, normal, reach)
+                            });
+                        if is_free {
+                            own.insert(place, normal);
+                            fresh.push((place, normal));
+                        }
+                    }
+                    fresh
+                })
+                .collect();
+            self.tiles.extend(due.into_iter().map(|(run, own)| (run[0].0, own)));
+            kept.extend(fresh.into_iter().flatten());
+        }
+        kept
+    }
+
+    /// Carreaux voisins déjà occupés, avec leurs bornes.
+    fn around(&self, tile: IVec3) -> Vec<(Vec3, Vec3, &PoissonSet)> {
+        let side = self.radius * TILE;
+        let others = neighbours().filter(|offset| *offset != IVec3::ZERO);
+        others
+            .filter_map(|offset| {
+                let other = tile + offset;
+                let low = other.as_vec3() * side;
+                Some((low, low + side, self.tiles.get(&other.to_array())?))
+            })
+            .collect()
     }
 }

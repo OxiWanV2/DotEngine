@@ -64,6 +64,29 @@ fn les_primitives_sont_couvertes_sans_trou_ni_amas() {
     }
 }
 
+/// Une grande surface est répartie entre les cœurs, carreau par carreau : leurs bords ne doivent
+/// pas se voir.
+#[test]
+fn une_grande_surface_se_couvre_aussi_bien_qu_une_petite() {
+    let spacing = 0.01;
+    let sphere = Primitive::Sphere { radius: 1.0 };
+    let dots = sphere.sample(spacing, [255; 4], 3);
+    assert_eq!(dots, sphere.sample(spacing, [255; 4], 3), "le résultat dépend de la machine");
+    let density = dots.len() as f32 * spacing * spacing / area(sphere);
+    assert!((0.65..0.75).contains(&density), "{density}");
+
+    let points: Vec<Vec3> = dots.iter().map(|dot| dot.position.into()).collect();
+    let index = PointIndex::new(&points);
+    for point in &points {
+        let gap = index.nearest(*point, 2, 1.0)[1].1.sqrt() / spacing;
+        assert!(gap >= 0.899, "deux points à {gap} en {point}");
+    }
+    let mut rng = Rng::new(11);
+    let gaps = (0..60_000).map(|_| index.nearest(rng.direction(), 1, 1.0)[0].1.sqrt() / spacing);
+    let holes: Vec<f32> = gaps.filter(|gap| *gap > 1.1).collect();
+    assert!(holes.len() < 12 && holes.iter().all(|gap| *gap < 1.5), "trous : {holes:?}");
+}
+
 /// Les disques d'une face vont jusqu'à ses arêtes, sans en dépasser de façon visible.
 #[test]
 fn les_aretes_d_une_boite_sont_nettes() {
