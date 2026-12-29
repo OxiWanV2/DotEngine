@@ -492,6 +492,19 @@ fn un_cube_perce_ne_cache_pas_ses_voisins() {
 }
 
 #[test]
+fn une_vitre_garde_son_cadre_et_sa_couleur() {
+    let pane = "
+let side = abs(fract(vec(p.x, p.y, 0)) - 0.5)
+let rim = step(0.43, max(side.x, side.y))
+color = mix(#ff0000, #0000ff, rim)
+density = rim";
+    let baked = bake(&cubes(pane, [IVec3::ZERO])).unwrap().unwrap();
+    let [red, _, blue, alpha] = baked.model.dots[0].color;
+    assert!((20..200).contains(&alpha), "opacité moyenne : {alpha}");
+    assert!(red < 5 && blue > 250, "le vide ne teinte pas le cadre : {red} {blue}");
+}
+
+#[test]
 fn deux_groupes_qui_peuvent_s_ecarter_gardent_leur_face_commune() {
     let mut model = cubes("color = #ffffff", [IVec3::ZERO, IVec3::X, IVec3::X * 2]);
     model.groups.push(Group::new("porte"));

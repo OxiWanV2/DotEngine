@@ -50,6 +50,21 @@ const MOST_DOUBLED: f32 = 256.0;
 const CORNERS: [Vec2; 4] =
     [Vec2::new(-0.5, -0.5), Vec2::new(0.5, -0.5), Vec2::new(-0.5, 0.5), Vec2::new(0.5, 0.5)];
 
+/// Pour une matière percée, que quatre points jugeraient mal : ils passeraient tous à côté du cadre
+/// d'une vitre. Suite de Roberts, bien répartie jusqu'aux bords.
+const SCATTERED: [Vec2; 8] = {
+    let mut spots = [Vec2::ZERO; 8];
+    let mut index = 0;
+    while index < spots.len() {
+        let x = 0.5 + 0.754_877_7 * index as f32;
+        let y = 0.5 + 0.569_840_3 * index as f32;
+        spots[index] =
+            Vec2::new((x - x as i32 as f32) * 2.0 - 1.0, (y - y as i32 as f32) * 2.0 - 1.0);
+        index += 1;
+    }
+    spots
+};
+
 struct Surfaced {
     dot: Dot,
     light: [f32; 4],
@@ -328,19 +343,33 @@ fn open_faces(model: &Model, dot: &Dot, hides: Hides<'_>) -> u8 {
     FACES.iter().enumerate().map(open).sum()
 }
 
+fn paint_face<const N: usize>(
+    rule: &Rule,
+    site: &Site,
+    face: Vec3,
+    size: f32,
+    spots: &[Vec2; N],
+) -> [Painted; N] {
+    let (across, along) = (face.yzx(), face.zxy());
+    let place = |spot: Vec2| (face * 0.95 + across * spot.x + along * spot.y) * size * 0.5;
+    rule.program.paint_many(&spots.map(|spot| Site {
+        position: site.position + place(spot),
+        normal: face,
+        ..*site
+    }))
+}
+
 /// Un cube reste à sa place et prend la couleur moyenne de ses faces dégagées.
 fn apply_to_cube(dot: &Dot, rule: &Rule, piece: f32, faces: u8) -> Surfaced {
     let site = site(dot, piece);
     let shown = (0..FACES.len()).filter(|bit| faces >> bit & 1 == 1);
     let mut taken = Vec::with_capacity(FACES.len() * 4);
     for face in shown.map(|bit| FACES[bit].as_vec3()) {
-        let (across, along) = (face.yzx(), face.zxy());
-        let half = dot.size * 0.5;
-        taken.extend(rule.program.paint_many(&CORNERS.map(|spot| Site {
-            position: site.position + (face * 0.95 + across * spot.x + along * spot.y) * half,
-            normal: face,
-            ..site
-        })));
+        if rule.program.pierces() {
+            taken.extend(paint_face(rule, &site, face, dot.size, &SCATTERED));
+        } else {
+            taken.extend(paint_face(rule, &site, face, dot.size, &CORNERS));
+        }
     }
     if taken.is_empty() {
         taken.push(rule.program.paint(&site));
@@ -356,15 +385,20 @@ fn apply_to_cube(dot: &Dot, rule: &Rule, piece: f32, faces: u8) -> Surfaced {
 }
 
 fn average(taken: &[Painted]) -> Painted {
-    let mean =
-        |value: fn(&Painted) -> f32| taken.iter().map(value).sum::<f32>() / taken.len() as f32;
+    let count = taken.len() as f32;
+    let density = taken.iter().map(|one| one.density).sum::<f32>() / count;
+    // Ce qui manque ne compte pas dans l'aspect de ce qui reste.
+    let weight = |one: &Painted| if density > 0.0 { one.density / density } else { 1.0 } / count;
+    let mean = |value: fn(&Painted) -> f32| -> f32 {
+        taken.iter().map(|one| value(one) * weight(one)).sum()
+    };
     // Les couleurs se mélangent en lumière, approchée ici par le carré.
-    let light = taken.iter().map(|one| one.color * one.color).sum::<Vec3>() / taken.len() as f32;
+    let light: Vec3 = taken.iter().map(|one| one.color * one.color * weight(one)).sum();
     Painted {
         color: light.map(f32::sqrt),
         height: mean(|one| one.height),
         size: mean(|one| one.size),
-        density: mean(|one| one.density),
+        density,
         roughness: mean(|one| one.roughness),
         metallic: mean(|one| one.metallic),
         emission: mean(|one| one.emission),
