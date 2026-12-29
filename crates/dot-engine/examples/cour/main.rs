@@ -154,7 +154,7 @@ impl Game for Court {
         let rise = smooth((phase - 0.15) / 0.3) - smooth((phase - 0.65) / 0.3);
         engine.world[self.lift].transform.position.y = f64::from(LIFT.y * 0.5 + rise * WALL);
 
-        if engine.input.pressed(Key::KeyR) {
+        if engine.input.pressed('r') {
             self.tidy(engine);
         }
         if engine.window.captures_mouse {
@@ -177,13 +177,13 @@ impl Game for Court {
         if engine.input.pressed(Key::F11) {
             engine.window.fullscreen = !engine.window.fullscreen;
         }
-        if engine.input.pressed(Key::KeyH) {
+        if engine.input.pressed('h') {
             self.shows_help = !self.shows_help;
         }
-        if engine.input.pressed(Key::KeyF) {
+        if engine.input.pressed('f') {
             engine.clock.speed = if engine.clock.speed < 1.0 { 1.0 } else { 0.15 };
         }
-        if engine.input.pressed(Key::KeyM) {
+        if engine.input.pressed('m') {
             engine.audio.volume = 1.0 - engine.audio.volume;
         }
         engine.audio.speed = engine.clock.speed.max(0.35);
