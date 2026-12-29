@@ -284,7 +284,7 @@ fn fill_buffers(in: Splat) -> Buffers {
     let surface = surfaces[surface_of(id)];
     var out: Buffers;
     // L'opacité retient si la surface est fermée, ce qui autorise à combler ses trous.
-    let closed = (surface.flags & (SOLID | SOFT)) == SOLID && surface.alpha >= 1.0;
+    let closed = (surface.flags & (SOLID | SOFT | PIERCED)) == SOLID && surface.alpha >= 1.0;
     var color: vec3f;
     out.surface = vec4f(surface.light.xy, encode_emission(surface.light.z), surface.light.w);
     if is_generated(id) {

@@ -102,12 +102,13 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let shaded = smooth_occlusion(pixel, along);
     var skin = Skin(albedo, eye, max(surface.x, 0.045), surface.y, surface.w);
     var color = emission;
+    let is_water = packed.w > 0.5 && packed.w < 0.8;
     if packed.w > 0.5 {
         skin.normal = normalize(packed.xyz * 2.0 - 1.0);
     }
     let sky = openness_at(p, skin.normal);
     if packed.w > 0.5 {
-        if packed.w < 0.8 {
+        if is_water {
             let force = surface.y * surface.y;
             skin.metallic = 0.0;
             skin = water_skin(skin, force / max(1.0 - force, 0.01), p, eye);
@@ -128,5 +129,6 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
         color += albedo * relief * (around * sky + ambiance.sun_color.rgb * sun * 0.45);
     }
     color += light_of_lamps(vec2u(position.xy), along, p, skin, eye);
-    return vec4f(add_fog(color, ray, away, sky), 1.0);
+    // L'accumulation doit savoir où l'eau tramée laisse passer le fond.
+    return vec4f(add_fog(color, ray, away, sky), select(1.0, 0.0, is_water));
 }

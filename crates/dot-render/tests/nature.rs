@@ -19,6 +19,19 @@ fn floor(material: Material) -> Model {
     Model { materials: vec![material], ..Model::from_dots(dots) }
 }
 
+/// Eau plane, dont la quatrième composante de la couleur donne l'opacité.
+fn sheet(color: [u8; 4]) -> Model {
+    let water = Material {
+        motion: Motion::Wave,
+        motion_strength: 0.0,
+        roughness: 0.4,
+        solid: false,
+        ..Material::new("eau")
+    };
+    let dots = Primitive::Plane { size: Vec2::splat(16.0) }.sample(0.1, color, 1);
+    Model { materials: vec![water], ..Model::from_dots(dots) }
+}
+
 /// Éclat moyen d'une bande horizontale de l'image, de haut en bas entre 0 et 1.
 fn light(image: &Image, rows: std::ops::Range<f32>) -> f32 {
     let row = |part: f32| (part * HEIGHT as f32) as u32;
@@ -241,16 +254,7 @@ fn l_eau_laisse_le_soleil_atteindre_le_fond() {
     let Some(gpu) = open() else { return };
     let mut renderer = renderer(&gpu);
     let bed = renderer.add_model(&floor(Material::new("sable"))).unwrap();
-    let water = Material {
-        motion: Motion::Wave,
-        motion_strength: 0.0,
-        roughness: 0.4,
-        solid: false,
-        ..Material::new("eau")
-    };
-    let sheet = Primitive::Plane { size: Vec2::splat(16.0) }.sample(0.1, [40, 90, 120, 128], 1);
-    let sheet = Model { materials: vec![water], ..Model::from_dots(sheet) };
-    let sheet = renderer.add_model(&sheet).unwrap();
+    let sheet = renderer.add_model(&sheet([40, 90, 120, 128])).unwrap();
     let mut scene = Scene {
         camera: Camera::looking_at(DVec3::new(0.0, 6.0, 3.0), DVec3::ZERO),
         instances: vec![
@@ -263,6 +267,32 @@ fn l_eau_laisse_le_soleil_atteindre_le_fond() {
     scene.environment.sun.shadows = false;
     let free = light(&shoot(&mut renderer, &scene, 1), 0.3..0.7);
     assert!((shadowed / free - 1.0).abs() < 0.02, "{shadowed} au lieu de {free}");
+}
+
+#[test]
+fn le_fond_transparait_sans_hachures() {
+    let Some(gpu) = open() else { return };
+    let settings = Settings { smoothing: Smoothing::Temporal, ..commun::settings() };
+    let mut renderer = Renderer::new(&gpu, Canvas::FORMAT, settings);
+    let bed = renderer.add_model(&floor(Material::new("sable"))).unwrap();
+    let sheet = renderer.add_model(&sheet([10, 30, 40, 226])).unwrap();
+    let scene = Scene {
+        camera: Camera::looking_at(DVec3::new(0.0, 6.0, 3.0), DVec3::ZERO),
+        instances: vec![
+            Instance::new(bed, Transform::IDENTITY),
+            Instance::new(sheet, Transform::at(DVec3::Y)),
+        ],
+        ..Default::default()
+    };
+    let image = shoot(&mut renderer, &scene, 32);
+    let (columns, rows) = (WIDTH / 3..WIDTH * 2 / 3, HEIGHT / 3..HEIGHT * 2 / 3);
+    let shades: Vec<f32> = rows
+        .flat_map(|y| columns.clone().map(move |x| (x, y)))
+        .map(|(x, y)| luminance(image.pixel(x, y)))
+        .collect();
+    let mean = shades.iter().sum::<f32>() / shades.len() as f32;
+    let gap = shades.iter().map(|shade| (shade - mean).powi(2)).sum::<f32>() / shades.len() as f32;
+    assert!(gap.sqrt() < mean * 0.2, "écart {} pour {mean}", gap.sqrt());
 }
 
 #[test]
