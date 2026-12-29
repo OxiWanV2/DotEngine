@@ -410,6 +410,7 @@ version = "0.1.0-ea.1"
 dependencies = [
  "dot-core",
  "dot-format",
+ "dot-material",
  "dot-physics",
  "dot-render",
  "gilrs",

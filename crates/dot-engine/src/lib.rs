@@ -38,7 +38,7 @@ pub mod prelude {
     pub use dot_format::{Dot, Material, Model, Shape};
     pub use dot_physics::{Blocks, Body, Filter, Walker};
     pub use dot_render::{Camera, Environment, Fog, Grade, Lamp, ModelId, Projection, Sky, Sun};
-    pub use glam::{DVec3, IVec3, Quat, Vec2, Vec3};
+    pub use glam::{DVec2, DVec3, IVec3, Quat, Vec2, Vec3};
 
     pub use crate::{
         Anchor, Button, Config, Effect, EffectId, Engine, Failure, Game, Headless, Key, Object,
