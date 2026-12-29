@@ -33,7 +33,7 @@ Maj : courir   Espace : sauter
 V : voler, se poser
 T (tenir) : faire passer le temps
 M : couper le son   F11 : plein écran
-Échap : menu   H : cacher l'aide";
+Échap : menu   H : cacher ce texte";
 
 struct Valley {
     hero: ObjectId,
@@ -256,9 +256,10 @@ impl Valley {
                 engine.window.close();
             }
         }
-        if self.shows_help {
-            hud.text(Vec2::splat(8.0), HELP, &Style::default());
+        if !self.shows_help {
+            return;
         }
+        hud.text(Vec2::splat(8.0), HELP, &Style::default());
         let right = Style::default().anchored(Anchor::TopRight);
         let rate = self.pace.max(1.0e-4).recip();
         let (hour, minute) = (self.hour as u32, (self.hour.fract() * 60.0) as u32);
