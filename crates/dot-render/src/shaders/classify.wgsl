@@ -38,20 +38,29 @@ var<workgroup> near_cubes: array<u32, BATCH_DOTS * 3u>;
 var<workgroup> first_quad: u32;
 var<workgroup> first_cube: u32;
 
+// Vrai si une boule touche l'image, à un pixel près.
 fn on_screen(position: vec3f, radius: f32) -> bool {
     let along = distance_along(position);
     if (view.flags & VIEW_FLAT) == 0u && along + radius < view.near {
         return false;
     }
     let clip = view.clip * vec4f(position, 1.0);
-    let pixels = radius * pixels_per_unit(position);
-    let margin = clip.w + 2.0 * (pixels + 1.0) / view.size * clip.w;
-    return !any(abs(clip.xy) > margin);
+    let pixel = 2.0 / view.size;
+    let scale = pixel * view.focal;
+    // Les bords d'une image en perspective s'écartent : une boule les touche de biais.
+    let reach = select(sqrt(1.0 + scale * scale), scale, (view.flags & VIEW_FLAT) != 0u);
+    return !any(abs(clip.xy) > clip.w * (1.0 + pixel) + radius * reach);
 }
 
 fn is_visible(found: Dot) -> bool {
     let surface = surfaces[found.surface];
-    if found.radius <= 0.0 || surface.alpha <= 0.0 || !on_screen(found.position, found.radius) {
+    // Distance du centre aux coins d'un cube, ou d'un carré.
+    let corner = found.radius * select(1.42, 1.74, (surface.flags & CUBE) != 0u);
+    if found.radius <= 0.0 || surface.alpha <= 0.0 || !on_screen(found.position, corner) {
+        return false;
+    }
+    if (surface.flags & WAVES) != 0u && (view.flags & VIEW_SHADOW) != 0u {
+        // L'eau laisse passer le soleil jusqu'au fond.
         return false;
     }
     if (surface.flags & SOLID) != 0u && (surface.flags & CUBE) == 0u && found.has_normal {

@@ -92,6 +92,7 @@ const VIEW_FLAT = 1u;
 const VIEW_STOCHASTIC = 2u;
 // L'image précédente existe et montre la même scène.
 const VIEW_PAST = 4u;
+const VIEW_SHADOW = 8u;
 const DRAW_ROOT = 1u;
 
 const LAYER_MASK = 255u;

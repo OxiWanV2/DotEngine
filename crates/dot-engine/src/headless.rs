@@ -54,6 +54,7 @@ impl<G: Game> Headless<G> {
     /// Dessine l'instant présent, une fois le décor complet et le lissage posé.
     pub fn shoot(&mut self) -> Result<Image, Failure> {
         self.engine.finish_scenery(1.0);
+        self.engine.renderer.cut();
         for _ in 0..SETTLING {
             self.engine.advance(&mut self.game, 0.0);
             self.engine.draw(&self.canvas.view, self.canvas.size());

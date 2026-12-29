@@ -10,7 +10,7 @@ use crate::raster::{Raster, ViewBuffers};
 use crate::renderer::pack_loose;
 use crate::scene::Scene;
 use crate::select::{Lens, Selection};
-use crate::view::{VIEW_FLAT, VIEW_STOCHASTIC, ViewUniform};
+use crate::view::{VIEW_FLAT, VIEW_SHADOW, VIEW_STOCHASTIC, ViewUniform};
 
 pub(crate) const CASCADES: usize = 4;
 /// Fin de chaque tranche, en part de la distance couverte par les ombres.
@@ -226,7 +226,7 @@ impl Cascade {
             past_time: time,
             frame,
             eye: self.origin.as_vec3(),
-            flags: VIEW_FLAT | VIEW_STOCHASTIC,
+            flags: VIEW_FLAT | VIEW_STOCHASTIC | VIEW_SHADOW,
             shift: Vec3::ZERO,
             reach: self.reach,
             jitter: Vec2::ZERO,

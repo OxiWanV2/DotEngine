@@ -1,5 +1,10 @@
 @group(0) @binding(12) var occlusion_map: texture_2d<f32>;
 @group(0) @binding(13) var<uniform> grade: Grade;
+@group(0) @binding(17) var gaze_map: texture_2d<f32>;
+
+fn exposure() -> f32 {
+    return grade.exposure * exp2(textureLoad(gaze_map, vec2i(0), 0).r);
+}
 
 // Moyenne de l'occlusion sur les pixels voisins de la même surface.
 fn smooth_occlusion(pixel: vec2i, along: f32) -> vec2f {
@@ -35,7 +40,7 @@ fn depth_relief(pixel: vec2i, along: f32) -> f32 {
 fn background(direction: vec3f) -> vec3f {
     if (ambiance.flags & PLAIN_SKY) != 0u {
         let color = ambiance.background.rgb;
-        return select(color, untone(color), (grade.flags & GRADE_TONE) != 0u) / grade.exposure;
+        return select(color, untone(color), (grade.flags & GRADE_TONE) != 0u) / exposure();
     }
     var color = sky_at(direction, 0.0);
     if direction.y < -0.02 {
@@ -89,7 +94,7 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     if packed.w > 0.1 && packed.w < 0.5 {
         let shown = select(albedo, untone(albedo), (grade.flags & GRADE_TONE) != 0u);
         let sky = openness_at(p, -ray);
-        return vec4f(add_fog(shown / grade.exposure + emission, ray, away, sky), 1.0);
+        return vec4f(add_fog(shown / exposure() + emission, ray, away, sky), 1.0);
     }
 
     let along = dot(p, view.forward.xyz);

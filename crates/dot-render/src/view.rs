@@ -7,6 +7,7 @@ use crate::environment::Wind;
 pub(crate) const VIEW_FLAT: u32 = 1;
 pub(crate) const VIEW_STOCHASTIC: u32 = 2;
 pub(crate) const VIEW_PAST: u32 = 4;
+pub(crate) const VIEW_SHADOW: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]

@@ -266,6 +266,8 @@ impl Renderer {
         self.shadows.plan(&gpu, &self.raster, &self.library, scene, now.size, distance);
         let cascades = self.shadows.uniforms(eye);
         self.ambiance.update(&gpu, &scene.environment, &scene.lamps, eye, &view, cascades);
+        let elapsed = (self.past.is_some()).then_some(view.time - view.past_time);
+        self.post.expose(&gpu, &scene.grade, &self.ambiance, elapsed);
 
         let mut recorder = Recorder::new(&gpu, &mut self.profiler);
         self.shadows.draw(&mut recorder, &self.raster, &self.library, &targets.pyramid.blank);
@@ -294,23 +296,9 @@ impl Renderer {
         }
         self.post.fill_holes(&mut recorder, &self.main, targets);
         self.pyramids.build(&mut recorder.compute("pyramide"), &targets.pyramid);
-        self.post.shade(
-            &mut recorder,
-            &self.main,
-            targets,
-            &self.ambiance,
-            &self.shadows,
-            &scene.grade,
-        );
+        self.post.shade(&mut recorder, &self.main, targets, &self.ambiance, &self.shadows);
         let smoothing = self.settings.smoothing;
-        self.post.finish(
-            &mut recorder,
-            &self.main,
-            targets,
-            smoothing,
-            scene.grade.bloom > 0.0,
-            output,
-        );
+        self.post.finish(&mut recorder, &self.main, targets, smoothing, output);
         self.overlay.draw(&mut recorder, &self.library.shapes, &scene.marks, output, now.size);
         recorder.submit(self.raster.counters());
 

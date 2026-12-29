@@ -10,7 +10,9 @@ struct Grade {
     flags: u32,
     bloom: f32,
     vignette: f32,
-    unused: vec2f,
+    // Correction la plus forte que l'œil fait devant une scène claire, et part faite dans l'image.
+    dimmest: f32,
+    haste: f32,
 }
 
 const GRADE_TONE = 1u;

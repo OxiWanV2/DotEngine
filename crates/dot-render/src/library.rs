@@ -400,7 +400,8 @@ fn describe_nodes(source: &Model, baked: Option<&Baked>) -> Vec<NodeInfo> {
     let reach = |index: usize| {
         let still = match baked {
             Some(baked) => source.dots[index].size.max(baked.model.dots[index].size) + relief,
-            None => source.dots[index].size * 0.5,
+            // Jusqu'au coin d'un cube.
+            None => source.dots[index].size * 0.87,
         };
         still + drift(index)
     };

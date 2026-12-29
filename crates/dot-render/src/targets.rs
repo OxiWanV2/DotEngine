@@ -3,7 +3,7 @@ use wgpu::{TextureFormat, TextureUsages};
 use crate::bind::{self, COMPUTE, Slot};
 use crate::bloom::BloomChain;
 use crate::gpu::Gpu;
-use crate::post::{HDR, History, OCCLUSION, SOURCE};
+use crate::post::{GAZE, HDR, History, OCCLUSION, SOURCE};
 use crate::raster::{ALBEDO, DISTANCE, NORMAL, SURFACE, VELOCITY};
 
 pub(crate) fn texture(
@@ -46,6 +46,8 @@ pub(crate) struct Targets {
     pub bloom: BloomChain,
     pub pyramid: Pyramid,
     pub history: History,
+    /// Correction d'exposition de l'œil, lue et écrite à tour de rôle.
+    pub gaze: [wgpu::TextureView; 2],
 }
 
 impl Targets {
@@ -70,6 +72,10 @@ impl Targets {
             pyramid: builder.create(gpu, size, &distance),
             distance,
             history: History::new(gpu, size),
+            gaze: [(); 2].map(|()| {
+                texture(gpu, "regard", (1, 1), GAZE, TextureUsages::RENDER_ATTACHMENT, 1)
+                    .create_view(&Default::default())
+            }),
         }
     }
 }

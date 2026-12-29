@@ -5,8 +5,8 @@ mod commun;
 use dot_core::{Primitive, Transform};
 use dot_format::{Dot, Facing, Material, Model, Motion, Shape};
 use dot_render::{
-    Camera, Canvas, Environment, Grade, Image, Instance, Moon, Renderer, Scene, Settings, Sky,
-    Smoothing, Sun, Wind,
+    Camera, Canvas, Environment, Grade, Image, Instance, Lamp, Moon, Renderer, Scene, Settings,
+    Sky, Smoothing, Sun, Wind,
 };
 use glam::{DVec3, Vec2, Vec3};
 
@@ -234,6 +234,62 @@ fn les_etoiles_ne_sortent_que_la_nuit() {
     scene.environment = Environment::default();
     scene.environment.sun.direction = Vec3::new(0.0, 0.5, 1.0);
     assert_eq!(specks(&scene), 0);
+}
+
+#[test]
+fn l_eau_laisse_le_soleil_atteindre_le_fond() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    let bed = renderer.add_model(&floor(Material::new("sable"))).unwrap();
+    let water = Material {
+        motion: Motion::Wave,
+        motion_strength: 0.0,
+        roughness: 0.4,
+        solid: false,
+        ..Material::new("eau")
+    };
+    let sheet = Primitive::Plane { size: Vec2::splat(16.0) }.sample(0.1, [40, 90, 120, 128], 1);
+    let sheet = Model { materials: vec![water], ..Model::from_dots(sheet) };
+    let sheet = renderer.add_model(&sheet).unwrap();
+    let mut scene = Scene {
+        camera: Camera::looking_at(DVec3::new(0.0, 6.0, 3.0), DVec3::ZERO),
+        instances: vec![
+            Instance::new(bed, Transform::IDENTITY),
+            Instance::new(sheet, Transform::at(DVec3::Y)),
+        ],
+        ..Default::default()
+    };
+    let shadowed = light(&shoot(&mut renderer, &scene, 1), 0.3..0.7);
+    scene.environment.sun.shadows = false;
+    let free = light(&shoot(&mut renderer, &scene, 1), 0.3..0.7);
+    assert!((shadowed / free - 1.0).abs() < 0.02, "{shadowed} au lieu de {free}");
+}
+
+#[test]
+fn une_piece_eclairee_n_eblouit_pas_la_nuit() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    let floor = renderer.add_model(&floor(Material::new("sol"))).unwrap();
+    let mut scene = Scene {
+        camera: Camera::looking_at(DVec3::new(0.0, 3.0, 5.0), DVec3::ZERO),
+        instances: vec![Instance::new(floor, Transform::IDENTITY)],
+        environment: night(Some(Moon::default())),
+        ..Default::default()
+    };
+    let outside = light(&shoot(&mut renderer, &scene, 3), 0.4..1.0);
+    let lamp = |x: f64| Lamp {
+        position: DVec3::new(x, 3.0, 0.0),
+        intensity: 9.0,
+        reach: 20.0,
+        ..Lamp::default()
+    };
+    scene.lamps = vec![lamp(-3.0), lamp(3.0)];
+    // Le temps ne passe pas : l'œil garde son réglage de dehors.
+    let dazzled = light(&shoot(&mut renderer, &scene, 3), 0.4..1.0);
+    renderer.cut();
+    let inside = light(&shoot(&mut renderer, &scene, 3), 0.4..1.0);
+    assert!(inside > outside * 1.5, "la pièce reste plus claire : {inside} et {outside}");
+    assert!(inside < dazzled * 0.6, "l'œil oublie la nuit : {inside} après {dazzled}");
 }
 
 #[test]

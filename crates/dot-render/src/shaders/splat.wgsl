@@ -263,9 +263,8 @@ fn coverage(spot: vec2f, flags: u32, pixels: f32) -> f32 {
 // Tramage : bruit de gradient entrelacé, décalé à chaque image et pour chaque point.
 fn threshold(pixel: vec2f, id: u32) -> f32 {
     let frame = f32(view.frame % 64u * (view.flags >> 1u & 1u));
-    let shifted = pixel + 5.588238 * frame;
-    let noise = fract(52.9829189 * fract(dot(shifted, vec2f(0.06711056, 0.00583715))));
-    return fract(noise + unit(hash(id)));
+    let noise = fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
+    return fract(noise + 0.618034 * frame + unit(hash(id)));
 }
 
 fn is_opaque(pixel: vec2f, id: u32, opacity: f32) -> bool {
@@ -349,7 +348,8 @@ fn paint(in: Splat) -> Bulged {
     } else {
         opacity *= surface.alpha;
     }
-    if !is_opaque(in.clip.xy, in.id, opacity) {
+    // Deux gouttes qui se chevauchent ne rendent pas l'eau plus opaque : elles partagent leur tramage.
+    if !is_opaque(in.clip.xy, select(in.id, 0u, is_water), opacity) {
         discard;
     }
     var buffers = fill_buffers(in);

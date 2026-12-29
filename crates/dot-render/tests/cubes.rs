@@ -153,3 +153,29 @@ fn un_sol_plat_ne_se_fait_pas_d_ombre() {
         assert!(part < 1.0e-3, "sur {shadow_size} texels, {part} du sol dans l'ombre");
     }
 }
+
+#[test]
+fn le_sol_va_jusqu_aux_bords_de_l_image() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    let prepared = Prepared::new(&block(IVec3::new(40, 1, 40), "color = #00ff00")).unwrap();
+    let id = renderer.add_prepared(&prepared).unwrap();
+    let canvas = Canvas::new(&gpu, 320, 180);
+    for turn in 0..48 {
+        let angle = f64::from(turn) * 0.377;
+        let height = 1.4 + (angle * 7.0).sin().abs() * 1.5;
+        let eye = dvec3(20.0 + angle.sin(), height, 20.0 + (angle * 3.0).cos());
+        let toward = dvec3(angle.cos(), -0.1 - (angle * 5.0).cos().abs(), angle.sin());
+        let scene = Scene {
+            camera: Camera::looking_at(eye, eye + toward).with_fov(70.0),
+            instances: vec![Instance::new(id, Transform::IDENTITY)],
+            environment: Environment::plain(BACKGROUND),
+            ..Default::default()
+        };
+        renderer.prepare(&scene, &canvas.view, canvas.size(), 100);
+        let image = canvas.read(&gpu).unwrap();
+        let ground = (108..180).flat_map(|y| (0..320).map(move |x| (x, y)));
+        let gaps = ground.filter(|(x, y)| image.pixel(*x, *y)[0] > 60).count();
+        assert_eq!(gaps, 0, "trous au bord de la vue {turn}");
+    }
+}

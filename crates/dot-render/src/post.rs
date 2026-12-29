@@ -21,11 +21,14 @@ const TONE: &str = include_str!("shaders/tone.wgsl");
 pub(crate) const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub(crate) const OCCLUSION: TextureFormat = TextureFormat::Rg8Unorm;
 pub(crate) const SOURCE: TextureFormat = TextureFormat::R8Uint;
+pub(crate) const GAZE: TextureFormat = TextureFormat::R16Float;
 
 const GRADE_TONE: u32 = 1;
 const GRADE_ENCODE: u32 = 2;
 /// Part de l'image courante dans l'accumulation temporelle.
 const FRESH: f32 = 0.08;
+/// Temps que met l'œil à se faire à une autre lumière, en secondes.
+const HABIT: f32 = 0.4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -36,7 +39,8 @@ struct GradeUniform {
     flags: u32,
     bloom: f32,
     vignette: f32,
-    unused: [f32; 2],
+    dimmest: f32,
+    haste: f32,
 }
 
 #[repr(C)]
@@ -55,6 +59,7 @@ pub(crate) struct Post {
     bloom: Bloom,
     shade: ScreenPass,
     settle: ScreenPass,
+    gaze: ScreenPass,
     grade: ScreenPass,
     grade_uniform: wgpu::Buffer,
     settle_uniform: wgpu::Buffer,
@@ -141,6 +146,7 @@ impl Post {
                     Filtered,
                     FilteredVolume,
                     Read,
+                    Texel,
                 ],
                 &[HDR],
             ),
@@ -151,11 +157,18 @@ impl Post {
                 &[Uniform, Texel, Texel, Texel, Integer, Filtered, Sampler, Uniform],
                 &[HDR],
             ),
+            gaze: ScreenPass::new(
+                gpu,
+                "regard",
+                &[TONE, include_str!("shaders/gaze.wgsl")],
+                &[Filtered, Sampler, Uniform, Texel],
+                &[GAZE],
+            ),
             grade: ScreenPass::new(
                 gpu,
                 "étalonnage",
                 &[SCENE, TONE, include_str!("shaders/grade.wgsl")],
-                &[Texel, Uniform, Filtered, Sampler],
+                &[Texel, Uniform, Filtered, Sampler, Texel],
                 &[format],
             ),
             grade_uniform: uniform("étalonnage", size_of::<GradeUniform>()),
@@ -189,6 +202,23 @@ impl Post {
         self.holes.run(recorder, &resources, &outputs);
     }
 
+    /// Règle l'étalonnage. `elapsed` est le temps écoulé depuis l'image précédente, s'il y en a une.
+    pub fn expose(&self, gpu: &Gpu, grade: &Grade, ambiance: &Ambiance, elapsed: Option<f32>) {
+        let flag = |condition, bit| if condition { bit } else { 0 };
+        let adapted = ambiance.darkness.powf(grade.adaptation.clamp(0.0, 1.0));
+        let uniform = GradeUniform {
+            exposure: grade.exposure * adapted,
+            contrast: grade.contrast,
+            saturation: grade.saturation,
+            flags: flag(grade.tone, GRADE_TONE) | flag(self.encode, GRADE_ENCODE),
+            bloom: grade.bloom,
+            vignette: grade.vignette,
+            dimmest: -adapted.log2(),
+            haste: elapsed.map_or(1.0, |elapsed| 1.0 - (-elapsed / HABIT).exp()),
+        };
+        gpu.queue.write_buffer(&self.grade_uniform, 0, bytemuck::bytes_of(&uniform));
+    }
+
     pub fn shade(
         &self,
         recorder: &mut Recorder<'_>,
@@ -196,19 +226,7 @@ impl Post {
         targets: &Targets,
         ambiance: &Ambiance,
         shadows: &Shadows,
-        grade: &Grade,
     ) {
-        let flag = |condition, bit| if condition { bit } else { 0 };
-        let uniform = GradeUniform {
-            exposure: grade.exposure * ambiance.darkness.powf(grade.adaptation.clamp(0.0, 1.0)),
-            contrast: grade.contrast,
-            saturation: grade.saturation,
-            flags: flag(grade.tone, GRADE_TONE) | flag(self.encode, GRADE_ENCODE),
-            bloom: grade.bloom,
-            vignette: grade.vignette,
-            unused: [0.0; 2],
-        };
-        recorder.gpu.queue.write_buffer(&self.grade_uniform, 0, bytemuck::bytes_of(&uniform));
         let resources = [
             view.uniform.as_entire_binding(),
             bind::view(&targets.distance),
@@ -227,6 +245,7 @@ impl Post {
             bind::view(&targets.history.images[targets.history.latest]),
             bind::view(&ambiance.openness.view),
             ambiance.lamps.masks.buffer.as_entire_binding(),
+            bind::view(&targets.gaze[0]),
         ];
         self.occlusion.run(recorder, &resources[..7], &[&targets.occlusion]);
         self.shade.run(recorder, &resources, &[&targets.light]);
@@ -239,7 +258,6 @@ impl Post {
         view: &ViewBuffers,
         targets: &mut Targets,
         smoothing: Smoothing,
-        bloom: bool,
         output: &wgpu::TextureView,
     ) {
         if smoothing != Smoothing::Off {
@@ -272,15 +290,23 @@ impl Post {
             Smoothing::Off => &targets.light,
             _ => &targets.history.images[targets.history.latest],
         };
-        if bloom {
-            self.bloom.run(recorder, &targets.bloom, image, &self.sampler);
-        }
+        self.bloom.run(recorder, &targets.bloom, image, &self.sampler);
+        let [past, next] = &targets.gaze;
+        let resources = [
+            bind::view(targets.bloom.glance()),
+            BindingResource::Sampler(&self.sampler),
+            self.grade_uniform.as_entire_binding(),
+            bind::view(past),
+        ];
+        self.gaze.run(recorder, &resources, &[next]);
         let resources = [
             bind::view(image),
             self.grade_uniform.as_entire_binding(),
             bind::view(targets.bloom.image()),
             BindingResource::Sampler(&self.sampler),
+            bind::view(next),
         ];
         self.grade.run(recorder, &resources, &[output]);
+        targets.gaze.swap(0, 1);
     }
 }
