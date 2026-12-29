@@ -552,6 +552,17 @@ fn les_limites_sont_verifiees_avant_de_creer_les_points() {
 }
 
 #[test]
+fn des_aiguilles_immenses_ne_saturent_pas_la_memoire() {
+    let mut text = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_owned();
+    for row in 0..1000 {
+        text += &format!("v 0 {row} 1\nv 100000 {row} 1\nv 0 {row}.0001 1\nf -3 -2 -1\n");
+    }
+    let options = Options { density: Some(Density::Spacing(0.5)), ..Options::default() };
+    let imported = import_bytes(text.as_bytes(), Kind::Obj, &options).unwrap();
+    assert!(imported.model.dots.len() < 300_000, "{}", imported.model.dots.len());
+}
+
+#[test]
 fn le_format_se_deduit_de_l_extension() {
     let workspace = Workspace::new("kind");
     let path = workspace.write("bras.GLB", glb());

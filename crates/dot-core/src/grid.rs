@@ -155,6 +155,14 @@ const TILE: f32 = 20.0;
 /// Points d'un même carreau : sa case, et leur numéro.
 type Run<'a> = &'a [([i32; 3], u32)];
 
+/// Place proposée, et distance à laisser autour d'elle.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spot {
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub reach: f32,
+}
+
 /// Le même ensemble rangé par carreaux, pour examiner beaucoup de points à la fois.
 pub(crate) struct TiledSet {
     radius: f32,
@@ -162,26 +170,33 @@ pub(crate) struct TiledSet {
 }
 
 impl TiledSet {
-    pub fn new(radius: f32, known: &PoissonSet) -> Self {
-        let mut all = Self { radius, tiles: BTreeMap::new() };
+    pub fn new(radius: f32) -> Self {
+        Self { radius, tiles: BTreeMap::new() }
+    }
+
+    pub fn adopt(&mut self, known: &PoissonSet) {
         for placed in &known.points {
-            let tile = all.tiles.entry(all.tile_of(placed.point).to_array());
-            tile.or_insert_with(|| PoissonSet::new(radius, 256))
+            let tile = self.tiles.entry(self.tile_of(placed.point).to_array());
+            tile.or_insert_with(|| PoissonSet::new(self.radius, 256))
                 .insert(placed.point, placed.normal);
         }
-        all
     }
 
     fn tile_of(&self, point: Vec3) -> IVec3 {
         cell_at(point / (self.radius * TILE))
     }
 
-    /// Garde les points assez loin de tous les précédents, et les rend.
-    pub fn extend(&mut self, places: Vec<(Vec3, Vec3)>, reach: f32) -> Vec<(Vec3, Vec3)> {
-        let mut sorted: Vec<([i32; 3], u32)> = places
+    /// Garde les places assez loin de toutes les précédentes. `dress` reçoit le rang de chacune et
+    /// rend ce qu'on y met, ou rien pour la laisser vide.
+    pub fn extend<T: Send>(
+        &mut self,
+        spots: &[Spot],
+        dress: impl Fn(usize) -> Option<T> + Sync,
+    ) -> Vec<T> {
+        let mut sorted: Vec<([i32; 3], u32)> = spots
             .par_iter()
-            .zip(0u32..places.len() as u32)
-            .map(|((place, _), index)| (self.tile_of(*place).to_array(), index))
+            .zip(0u32..spots.len() as u32)
+            .map(|(spot, index)| (self.tile_of(spot.position).to_array(), index))
             .collect();
         sorted.par_sort_unstable();
         let runs: Vec<Run<'_>> = sorted.chunk_by(|a, b| a.0 == b.0).collect();
@@ -201,21 +216,21 @@ impl TiledSet {
                     (*run, own.unwrap_or_else(|| PoissonSet::new(self.radius, 256)))
                 })
                 .collect();
-            let fresh: Vec<Vec<(Vec3, Vec3)>> = due
+            let fresh: Vec<Vec<T>> = due
                 .par_iter_mut()
                 .map(|(run, own)| {
                     let mut fresh = Vec::new();
                     let around = self.around(run[0].0.into());
                     for (_, index) in run.iter() {
-                        let (place, normal) = places[*index as usize];
+                        let Spot { position: place, normal, reach } = spots[*index as usize];
                         let is_free = own.is_free(place, normal, reach)
                             && around.iter().all(|(low, high, set)| {
                                 let gap = place.clamp(*low, *high).distance_squared(place);
                                 gap >= reach * reach || set.is_free(place, normal, reach)
                             });
-                        if is_free {
+                        if is_free && let Some(made) = dress(*index as usize) {
                             own.insert(place, normal);
-                            fresh.push((place, normal));
+                            fresh.push(made);
                         }
                     }
                     fresh

@@ -66,7 +66,7 @@ fn un_maillage_devient_un_modele_que_l_on_peut_verifier() {
     assert!(model.materials[0].rule.as_ref().is_some_and(|rule| rule.contains("briques")));
 
     let text = workspace.succeed("info mur.dotm");
-    assert!(text.contains("2,00 x 2,00 x 0,00 m") && text.contains("mur : "), "{text}");
+    assert!(text.contains("1,98 x 1,98 x 0,00 m") && text.contains("mur : "), "{text}");
     assert!(workspace.succeed("check mur.dotm --untrusted").contains("valide"));
     workspace.succeed("export mur.dotm -o points.ply");
     let back = workspace.succeed("convert points.ply -o retour.dotm");

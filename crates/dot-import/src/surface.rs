@@ -1,7 +1,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
-use dot_core::{COVER, Sampler};
+use dot_core::{COVER, Place, cover_triangles};
 use dot_format::{Clip, Dot, Group, MAX_DOT_SIZE, MAX_MATERIALS, Material, Model};
 use glam::{Mat2, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
@@ -127,6 +127,11 @@ impl Scene {
         if area.is_finite() { area } else { 0.0 }
     }
 
+    fn perimeter(&self, face: &Face) -> f32 {
+        let [a, b, c] = self.corners(face);
+        a.distance(b) + b.distance(c) + c.distance(a)
+    }
+
     /// Répartit des points sur toutes les faces.
     pub fn cover(mut self, options: &Options) -> Result<Model> {
         let area: f64 = self.faces.iter().map(|face| f64::from(self.area(face))).sum();
@@ -142,6 +147,11 @@ impl Scene {
         let spacing = spacing.clamp(1.0e-6, MAX_DOT_SIZE / COVER);
         let count = area / f64::from(spacing * spacing) * f64::from(FILL);
         check_limit("nombre de points", count as u64, options.limits.max_dots.into())?;
+        // Des aiguilles sans surface peuvent avoir des arêtes de n'importe quelle longueur.
+        let length = self.faces.iter().map(|face| f64::from(self.perimeter(face))).sum::<f64>();
+        let rows = length / f64::from(spacing);
+        let most = (count * 32.0 + self.faces.len() as f64 * 64.0)
+            .min(f64::from(options.limits.max_dots) / 3.0);
 
         self.reduce_textures();
         let mut by_group: BTreeMap<u16, Vec<&Face>> = BTreeMap::new();
@@ -151,7 +161,8 @@ impl Scene {
         let covered: Vec<Covered> = by_group
             .into_par_iter()
             .map(|(group, faces)| {
-                self.cover_group(&faces, spacing, options.seed.wrapping_add(group.into()))
+                let seed = options.seed.wrapping_add(group.into());
+                self.cover_group(&faces, spacing, seed, rows <= most)
             })
             .collect();
         let (dots, lights): (Vec<_>, Vec<_>) = covered.into_iter().unzip();
@@ -193,35 +204,40 @@ impl Scene {
         face.corners.map(|corner| self.uvs.get(corner.uv as usize).copied().unwrap_or_default())
     }
 
-    fn cover_group(&self, faces: &[&Face], spacing: f32, seed: u64) -> Covered {
-        let mut sampler = Sampler::new(spacing, seed);
-        let mut lights = Vec::new();
-        for face in faces {
+    fn cover_group(&self, faces: &[&Face], spacing: f32, seed: u64, is_aligned: bool) -> Covered {
+        let triangles: Vec<[Vec3; 3]> = faces.iter().map(|face| self.corners(face)).collect();
+        let normal = |index: usize, weights| {
+            let [a, b, c] = triangles[index];
+            smooth_normal(self, faces[index], weights, (b - a).cross(c - a).normalize_or_zero())
+        };
+        let dress = |place: &Place| {
+            let face = faces[place.face];
             let skin = &self.skins[face.material as usize];
-            let corners = self.corners(face);
-            let [a, b, c] = corners;
-            let Some(flat) = (b - a).cross(c - a).try_normalize() else {
-                continue;
-            };
             let patch = Patch::new(self, face, skin, spacing);
-            let normal = |weights| patch.normal(self, weights, flat);
-            sampler.triangle(corners, normal, |weights, position, normal| {
-                let look = patch.look(self, skin, weights)?;
-                let normal = patch.relief(self, weights, normal);
-                let mut dot = Dot::new(position.into(), spacing * COVER, look.color)
-                    .with_normal(normal.into());
-                dot.group = patch.group(self, weights);
-                lights.push(Light {
-                    skin: face.material,
-                    roughness: look.roughness,
-                    metallic: look.metallic,
-                    emission: look.emission,
-                });
-                Some(dot)
-            });
-        }
-        (sampler.into_dots(), lights)
+            let look = patch.look(self, skin, place.weights)?;
+            let normal = patch.relief(self, place.weights, place.normal);
+            let mut dot = Place { normal, ..*place }.dot(look.color);
+            dot.group = patch.group(self, place.weights);
+            let light = Light {
+                skin: face.material,
+                roughness: look.roughness,
+                metallic: look.metallic,
+                emission: look.emission,
+            };
+            Some((dot, light))
+        };
+        cover_triangles(&triangles, spacing, seed, is_aligned, normal, dress).into_iter().unzip()
     }
+}
+
+/// Normale d'une face en un point, adoucie si le fichier en donne une à chaque sommet.
+fn smooth_normal(scene: &Scene, face: &Face, weights: Vec3, flat: Vec3) -> Vec3 {
+    let normals = face.corners.map(|corner| scene.normals.get(corner.normal as usize));
+    let [Some(a), Some(b), Some(c)] = normals else {
+        return flat;
+    };
+    let normal = (*a * weights.x + *b * weights.y + *c * weights.z).normalize_or(flat);
+    if normal.is_finite() { normal } else { flat }
 }
 
 /// Points d'un groupe, et ce que la lumière fait de chacun.
@@ -287,15 +303,6 @@ impl<'a> Patch<'a> {
         T: Copy + std::ops::Mul<f32, Output = T> + std::ops::Add<Output = T>,
     {
         values[0] * weights.x + values[1] * weights.y + values[2] * weights.z
-    }
-
-    fn normal(&self, scene: &Scene, weights: Vec3, flat: Vec3) -> Vec3 {
-        let normals = self.face.corners.map(|corner| scene.normals.get(corner.normal as usize));
-        let [Some(a), Some(b), Some(c)] = normals else {
-            return flat;
-        };
-        let normal = Self::mix(weights, [*a, *b, *c]).normalize_or(flat);
-        if normal.is_finite() { normal } else { flat }
     }
 
     fn read(

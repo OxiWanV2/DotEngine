@@ -4,20 +4,20 @@ use dot_format::Dot;
 use glam::{Vec2, Vec3};
 use rayon::prelude::*;
 
-use crate::grid::{PoissonSet, TiledSet};
+use crate::grid::{PoissonSet, Spot, TiledSet};
 use crate::rng::Rng;
 
 /// Diamètre d'un point, en espacements, pour couvrir une surface sans trou.
 pub const COVER: f32 = 2.2;
 /// Candidats proposés par carré d'un espacement de côté, à chaque passe.
-const CANDIDATES: f32 = 6.0;
+pub(crate) const CANDIDATES: f32 = 6.0;
 /// La seconde passe comble les trous laissés par la première en serrant un peu les points.
-const PASSES: [f32; 2] = [1.0, 0.9];
+pub(crate) const PASSES: [f32; 2] = [1.0, 0.9];
 /// Retrait des points qui longent une arête, en part de leur rayon : ils la couvrent alors sans
 /// presque en déborder.
-const INSET: f32 = 0.89;
+pub(crate) const INSET: f32 = 0.89;
 /// Taille du petit point qui remplit chaque coin d'un rectangle, en part des autres.
-const CORNER: f32 = 0.4;
+pub(crate) const CORNER: f32 = 0.4;
 
 /// Surface, en carrés d'un espacement de côté, à partir de laquelle le travail est réparti.
 const SHARED: f32 = 4096.0;
@@ -25,9 +25,15 @@ const SHARED: f32 = 4096.0;
 const BATCH: usize = 1 << 18;
 
 /// Endroit d'un candidat : la suite R2 place chacun loin des précédents.
-fn spread(start: Vec2, index: u32) -> Vec2 {
+pub(crate) fn spread(start: Vec2, index: u32) -> Vec2 {
     let step = |ratio: f64| (f64::from(index) * ratio).fract() as f32;
     (start + Vec2::new(step(0.754_877_666_246_692_7), step(0.569_840_290_998_053_2))).fract()
+}
+
+/// Coordonnées barycentriques d'un endroit tiré dans un carré, réparties sur tout le triangle.
+pub(crate) fn fold(spot: Vec2) -> Vec3 {
+    let spot = if spot.x + spot.y > 1.0 { 1.0 - spot } else { spot };
+    Vec3::new(1.0 - spot.x - spot.y, spot.x, spot.y)
 }
 
 /// Répartit des points sur des surfaces en respectant une distance minimale entre eux.
@@ -93,13 +99,20 @@ impl Sampler {
         if area < SHARED * self.spacing * self.spacing {
             return self.cover(area, place, |_, position, normal| Some(dress(position, normal)));
         }
-        let mut tiles = TiledSet::new(self.spacing, &self.set);
+        let mut tiles = TiledSet::new(self.spacing);
+        tiles.adopt(&self.set);
         for tightness in PASSES {
             let (start, count) = self.plan(area);
             for first in (0..count).step_by(BATCH) {
                 let batch = first..count.min(first.saturating_add(BATCH as u32));
-                let places = batch.into_par_iter().map(|index| place(spread(start, index)));
-                let kept = tiles.extend(places.collect(), self.spacing * tightness);
+                let reach = self.spacing * tightness;
+                let spot = |index| {
+                    let (position, normal) = place(spread(start, index));
+                    Spot { position, normal, reach }
+                };
+                let spots: Vec<Spot> = batch.into_par_iter().map(spot).collect();
+                let kept = tiles
+                    .extend(&spots, |index| Some((spots[index].position, spots[index].normal)));
                 self.dots.par_extend(kept.par_iter().map(|(place, normal)| dress(*place, *normal)));
                 kept.into_iter().for_each(|(place, normal)| self.set.insert(place, normal));
             }
@@ -132,26 +145,6 @@ impl Sampler {
             self.set.insert(position, normal);
         }
         is_free
-    }
-
-    /// Couvre un triangle, dont la normale peut varier. `dress` reçoit les coordonnées
-    /// barycentriques de chaque point, sa position et sa normale.
-    pub fn triangle(
-        &mut self,
-        [a, b, c]: [Vec3; 3],
-        normal: impl Fn(Vec3) -> Vec3,
-        mut dress: impl FnMut(Vec3, Vec3, Vec3) -> Option<Dot>,
-    ) {
-        let weights = |spot: Vec2| {
-            let spot = if spot.x + spot.y > 1.0 { 1.0 - spot } else { spot };
-            Vec3::new(1.0 - spot.x - spot.y, spot.x, spot.y)
-        };
-        let place = |spot| {
-            let weights = weights(spot);
-            (a * weights.x + b * weights.y + c * weights.z, normal(weights))
-        };
-        let area = (b - a).cross(c - a).length() * 0.5;
-        self.cover(area, place, |spot, position, normal| dress(weights(spot), position, normal));
     }
 
     pub fn into_dots(self) -> Vec<Dot> {
