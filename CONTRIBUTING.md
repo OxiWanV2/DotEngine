@@ -2,13 +2,12 @@
 
 Merci de l'intérêt que vous portez au projet. DotEngine est en Early Access : les bases bougent encore beaucoup.
 
-## Où aider pendant le cadrage
+## Où aider
 
-Il n'y a pas encore de code. Les contributions les plus utiles sont :
-
-- relire l'[architecture du rendu](docs/RENDU.md) et signaler ce qui manque ou ne tient pas ;
-- commenter la [feuille de route](ROADMAP.md) : ordre des étapes, oublis, priorités ;
-- décrire un besoin concret de créateur : un type de jeu, un environnement, une matière.
+- Essayer les démos sur une autre machine, surtout sous Windows, macOS, ou avec une carte graphique AMD ou Intel, et raconter ce qui se passe.
+- Prendre un point ouvert de la [feuille de route](ROADMAP.md).
+- Proposer une matière, une plante ou un modèle d'exemple.
+- Décrire un besoin concret de créateur : un type de jeu, un environnement, un outil qui manque.
 
 ## Avant de commencer
 
@@ -23,8 +22,33 @@ Il n'y a pas encore de code. Les contributions les plus utiles sont :
 - **La sécurité prime.** Entre une solution rapide et une solution sûre, on choisit la sûre. Toute donnée venant d'un fichier ou du réseau est validée avant usage.
 - **La performance se mesure.** Une annonce de gain s'accompagne d'une mesure reproductible.
 
+## Travailler sur le code
+
+Les bibliothèques à installer sont dans le [README](README.md#démarrer). Avant une pull request :
+
+```sh
+cargo fmt
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Les tests d'image ont besoin d'un pilote Vulkan. Sans carte graphique, celui de Mesa suffit (`mesa-vulkan-drivers`), en plus lent.
+
+| Dossier | Contenu |
+| --- | --- |
+| `crates/dot-format` | Lecture et écriture des modèles |
+| `crates/dot-core` | Hiérarchie, échantillonnage, compression, poses |
+| `crates/dot-render` | Rendu et shaders |
+| `crates/dot-material` | Langage des matières |
+| `crates/dot-nature`, `crates/dot-voxel` | Paysages et mondes en blocs |
+| `crates/dot-physics`, `crates/dot-audio` | Collisions et son |
+| `crates/dot-engine` | Boucle de jeu, et les démos dans `examples` |
+| `crates/dot-import`, `crates/dot-cli`, `crates/dot-editor` | Import, outil et éditeur |
+
 ## Règles de code
 
+- Les noms du code sont en anglais. Les textes visibles, la documentation, les tests et les commits sont en français.
+- Pas de code `unsafe`.
 - **Peu de commentaires.** Un commentaire explique un « pourquoi » non évident. Il ne paraphrase pas le code.
 - Un changement visible par les utilisateurs met à jour le [journal des modifications](CHANGELOG.md).
 
