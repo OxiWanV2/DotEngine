@@ -51,12 +51,39 @@ fn les_primitives_sont_couvertes_sans_trou_ni_amas() {
             });
             near.nth(itself).unwrap().1.sqrt() / spacing
         };
-        for dot in dots.iter().step_by(17) {
-            assert!(gap(dot, 1) >= 0.899, "{primitive:?}");
+        // Les coins d'un rectangle sont remplis par un point plus petit, serré contre les autres.
+        let usual = dots[0].size;
+        for dot in dots.iter().filter(|dot| dot.size == usual).step_by(17) {
+            let gap = gap(dot, 1);
+            assert!(gap >= 0.7, "{primitive:?} : {gap}");
         }
         for candidate in primitive.sample(spacing * 0.7, [255; 4], 99) {
             let gap = gap(&candidate, 0);
             assert!(gap < 1.15, "{primitive:?} : trou de {gap}");
+        }
+    }
+}
+
+/// Les disques d'une face vont jusqu'à ses arêtes, sans en dépasser de façon visible.
+#[test]
+fn les_aretes_d_une_boite_sont_nettes() {
+    // Une poutre assez fine pour que ses points soient resserrés.
+    for size in [Vec3::new(1.0, 0.5, 0.8), Vec3::new(1.0, 0.05, 0.3)] {
+        let spacing = 0.03;
+        let dots = Primitive::Cuboid { size }.sample(spacing, [255; 4], 7);
+        for dot in &dots {
+            let normal = Vec3::from(dot.normal().unwrap()).abs();
+            let reach = Vec3::from(dot.position).abs() + (1.0 - normal) * dot.size * 0.5;
+            let excess = (reach - size * 0.5).max_element();
+            assert!(excess < spacing * 0.15, "{size} : dépasse de {excess}");
+        }
+        let top: Vec<&Dot> = dots.iter().filter(|dot| dot.normal().unwrap()[1] > 0.9).collect();
+        for index in 0..500 {
+            let along = (index as f32 / 499.0 - 0.5) * size.x * 0.999;
+            let spot = Vec3::new(along, size.y * 0.5, size.z * 0.4995);
+            let bare = |dot: &&Dot| Vec3::from(dot.position).distance(spot) - dot.size * 0.5;
+            let bare = top.iter().map(bare).fold(f32::INFINITY, f32::min);
+            assert!(bare < spacing * 0.12, "{size} : {bare} à découvert en {spot}");
         }
     }
 }
