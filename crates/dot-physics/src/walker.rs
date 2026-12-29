@@ -26,6 +26,7 @@ pub struct Support {
 pub struct Walker {
     /// Point au sol, entre les pieds.
     pub position: DVec3,
+    /// Une vitesse vers le haut décolle du sol, comme sur un tremplin ou dans l'eau.
     pub velocity: Vec3,
     /// Vitesse voulue, dont seule la partie horizontale est suivie.
     pub wish: Vec3,
@@ -116,6 +117,9 @@ impl Walker {
     fn advance(&mut self, space: &Space, delta: f32) {
         if let Some(support) = self.footing.support {
             self.position += space.carry(support.collider, self.position).as_dvec3();
+        }
+        if self.velocity.y > 0.0 {
+            self.footing.support = None;
         }
         let wish = Vec3::new(self.wish.x, 0.0, self.wish.z);
         let flat = Vec3::new(self.velocity.x, 0.0, self.velocity.z);
