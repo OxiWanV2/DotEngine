@@ -21,6 +21,7 @@ dot-material = { path = "crates/dot-material", version = "0.1.0-ea.1" }
 dot-nature = { path = "crates/dot-nature", version = "0.1.0-ea.1" }
 dot-physics = { path = "crates/dot-physics", version = "0.1.0-ea.1" }
 dot-render = { path = "crates/dot-render", version = "0.1.0-ea.1" }
+dot-voxel = { path = "crates/dot-voxel", version = "0.1.0-ea.1" }
 
 bytemuck = { version = "1.25", features = ["derive"] }
 cpal = "0.18"
@@ -63,6 +64,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.dot-nature]
+opt-level = 3
+
+[profile.dev.package.dot-voxel]
 opt-level = 3
 
 [profile.release]
