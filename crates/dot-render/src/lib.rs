@@ -26,8 +26,9 @@ mod view;
 
 pub use camera::{Camera, Projection, look_rotation};
 pub use capture::{Canvas, Image};
-pub use environment::{Environment, Fog, Lamp, Sun};
+pub use environment::{Environment, Fog, Lamp, Moon, Sun, Wind};
 pub use gpu::{Gpu, RenderError, Result};
+pub use library::Prepared;
 pub use overlay::Mark;
 pub use renderer::{Renderer, Settings, Smoothing, Stats};
 pub use scene::{FreeDot, Grade, Instance, Look, ModelId, Pose, Scene};

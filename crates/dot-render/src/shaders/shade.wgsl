@@ -38,12 +38,31 @@ fn background(direction: vec3f) -> vec3f {
         return select(color, untone(color), (grade.flags & GRADE_TONE) != 0u) / grade.exposure;
     }
     var color = sky_at(direction, 0.0);
-    let edge = ambiance.sun.w;
-    let disc = smoothstep(edge - (1.0 - edge) * 0.15, edge, dot(direction, ambiance.sun.xyz));
-    if direction.y > -0.02 {
-        color += ambiance.sun_color.rgb * disc * 40.0;
+    if direction.y < -0.02 {
+        return color;
     }
-    return color;
+    let moon = moon_face(direction);
+    let dark = 1.0 - smoothstep(0.004, 0.06, max(color.r, max(color.g, color.b)));
+    if dark > 0.0 && ambiance.moon_color.w > 0.0 {
+        color += stars(direction) * dark * ambiance.moon_color.w * (1.0 - moon.a);
+    }
+    color += moon.rgb * moon.a;
+    let edge = ambiance.day.w;
+    let disc = smoothstep(edge - (1.0 - edge) * 0.15, edge, dot(direction, ambiance.day.xyz));
+    return color + ambiance.day_color.rgb * disc;
+}
+
+// Reflet de ce qui entoure la surface : l'image si elle le montre, sinon le ciel.
+fn reflect_around(skin: Skin, eye: vec3f, open: f32, p: vec3f, noise: f32) -> vec3f {
+    let direction = reflect(-eye, skin.normal);
+    let gain = sky_gain(skin, eye, direction, open);
+    var around = sky_at(direction, skin.roughness * 6.0);
+    if skin.roughness < MIRROR_ROUGHEST && direction.y > -0.9 {
+        let found = mirrored(p, direction, noise);
+        let trust = found.a * smoothstep(MIRROR_ROUGHEST, MIRROR_ROUGHEST * 0.6, skin.roughness);
+        around = mix(around, found.rgb, trust);
+    }
+    return around * gain;
 }
 
 @fragment
@@ -79,6 +98,11 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     var color = emission;
     if packed.w > 0.5 {
         skin.normal = normalize(packed.xyz * 2.0 - 1.0);
+        if packed.w < 0.8 {
+            let force = surface.y * surface.y;
+            skin.metallic = 0.0;
+            skin = water_skin(skin, force / max(1.0 - force, 0.01), p, eye);
+        }
         let sun = sun_visibility(p, skin.normal, position.xy) * shaded.g;
         color += ambiance.sun_color.rgb * sun * reflect_light(skin, eye, ambiance.sun.xyz);
         // Les recoins clairs renvoient plus de lumière que les recoins sombres.
@@ -87,7 +111,7 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
         let through = ambient_at(-skin.normal) * skin.translucency * 0.5;
         let soft = ambient_at(skin.normal) * (1.0 - 0.5 * skin.translucency) + through;
         color += albedo * (1.0 - skin.metallic) * soft * bounced;
-        color += reflect_sky(skin, eye, open);
+        color += reflect_around(skin, eye, open, p, frame_noise(position.xy));
     } else {
         let relief = depth_relief(pixel, along);
         let sun = sun_visibility(p, eye, position.xy);

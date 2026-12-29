@@ -31,6 +31,8 @@ struct Bulged {
 
 const NORMAL_NONE = 0.0;
 const NORMAL_UNLIT = 1.0 / 3.0;
+// Les vagues penchent la normale plus tard, une seule fois par pixel.
+const NORMAL_WATER = 2.0 / 3.0;
 const NORMAL_LIT = 1.0;
 const STEEPEST = 5.0;
 
@@ -71,14 +73,14 @@ fn squash(p: vec4f) -> vec3f {
     return vec3f(p.xy, p.w);
 }
 
-fn emit(id: u32, found: Dot, spot: vec2f, offset: vec3f, normal: vec4f) -> Splat {
+fn emit(id: u32, found: Dot, corner: Corner) -> Splat {
     var out: Splat;
-    let place = vec4f(found.position + offset, 1.0);
+    let place = vec4f(found.position + corner.offset + corner.bend, 1.0);
     out.clip = view.clip * place;
-    out.spot = spot;
+    out.spot = corner.spot;
     out.now = squash(view.steady * place);
-    out.past = squash(view.past * vec4f(past_place(id) + offset, 1.0));
-    out.normal = normal;
+    out.past = squash(view.past * vec4f(past_place(id) + corner.offset + corner.past_bend, 1.0));
+    out.normal = corner.normal;
     out.id = id;
     out.pixels = found.pixels;
     out.radius = found.radius;
@@ -87,8 +89,35 @@ fn emit(id: u32, found: Dot, spot: vec2f, offset: vec3f, normal: vec4f) -> Splat
 
 struct Corner {
     offset: vec3f,
+    // Ce que le vent ajoute, à l'image courante et à la précédente.
+    bend: vec3f,
+    past_bend: vec3f,
     spot: vec2f,
     normal: vec4f,
+}
+
+fn still_corner(offset: vec3f, spot: vec2f, normal: vec4f) -> Corner {
+    return Corner(offset, vec3f(0.0), vec3f(0.0), spot, normal);
+}
+
+// Un point debout garde son pied au sol : sa tête suit le vent et l'observateur en fait le tour.
+fn upright_corner(id: u32, found: Dot, spot: vec2f, normal: vec4f) -> Corner {
+    let surface = surfaces[found.surface];
+    let direction = sight(found.position);
+    let axis = found.axes[1];
+    // Vu de dessus, il se couche peu à peu pour ne pas se réduire à un trait.
+    let steep = dot(direction, axis);
+    let along = normalize(mix(axis, view.up.xyz, steep * steep * steep * steep));
+    let across = normalize(cross(direction, along)) * select(1.0, -1.0, (hash(id) & 1u) != 0u);
+    let offset = (across * spot.x + along * spot.y) * found.radius;
+    var corner = still_corner(offset, spot, normal);
+    if (surface.flags & SWAYS) != 0u && surface.strength > 0.0 {
+        let place = found.position + view.anchor;
+        let share = surface.strength * (spot.y * 0.5 + 0.5);
+        corner.bend = sway(place, view.time) * share;
+        corner.past_bend = sway(place, view.past_time) * share;
+    }
+    return corner;
 }
 
 // Normale de la surface avant que le relief ne penche le point.
@@ -129,6 +158,9 @@ fn quad_corner(id: u32, found: Dot, corner: u32) -> Corner {
     if (flags & LIT) == 0u {
         normal.w = NORMAL_UNLIT;
     }
+    if (flags & UPRIGHT) != 0u {
+        return upright_corner(id, found, spot, vec4f(select(-direction, found.normal, found.has_normal), normal.w));
+    }
 
     var across = view.right.xyz;
     var along = view.up.xyz;
@@ -146,7 +178,7 @@ fn quad_corner(id: u32, found: Dot, corner: u32) -> Corner {
     if surfaces[found.surface].relief > 0.0 && found.has_normal && (id & LOOSE) == 0u {
         offset = stretch(offset, normal.xyz, flat_normal(id));
     }
-    return Corner(offset, spot, normal);
+    return still_corner(offset, spot, normal);
 }
 
 fn cube_corner(found: Dot, corner: u32) -> Corner {
@@ -161,23 +193,21 @@ fn cube_corner(found: Dot, corner: u32) -> Corner {
     let offset = outward + found.axes[(face + 1u) % 3u] * spot.x + found.axes[(face + 2u) % 3u] * spot.y;
     let lit = (surfaces[found.surface].flags & LIT) != 0u;
     let normal = vec4f(outward, select(NORMAL_UNLIT, NORMAL_LIT, lit));
-    return Corner(offset * found.radius, spot, normal);
+    return still_corner(offset * found.radius, spot, normal);
 }
 
 @vertex
 fn quad(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
     let id = list[index];
     let found = drawn_dot(id);
-    let place = quad_corner(id, found, corner);
-    return emit(id, found, place.spot, place.offset, place.normal);
+    return emit(id, found, quad_corner(id, found, corner));
 }
 
 @vertex
 fn cube(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
     let id = list[index];
     let found = fetch(id);
-    let place = cube_corner(found, corner);
-    return emit(id, found, place.spot, place.offset, place.normal);
+    return emit(id, found, cube_corner(found, corner));
 }
 
 // Opacité de la police en un point de la vignette.
@@ -259,14 +289,37 @@ fn bulge(depth: f32, away: f32, radius: f32) -> f32 {
     return view.near / (view.near / depth + push);
 }
 
+// Position relative à la caméra, retrouvée depuis l'image.
+fn place_of(in: Splat) -> vec3f {
+    return view.right.xyz * view.right.w * in.now.x + view.up.xyz * view.up.w * in.now.y
+        + view.forward.xyz * in.now.z;
+}
+
 @fragment
 fn paint(in: Splat) -> Bulged {
     let surface = surfaces[surface_of(in.id)];
-    let opacity = coverage(in.spot, surface.flags, in.pixels) * surface.alpha;
+    var opacity = coverage(in.spot, surface.flags, in.pixels);
+    let is_water = (surface.flags & WAVES) != 0u && in.normal.w == NORMAL_LIT;
+    if is_water {
+        // Une eau rasante renvoie la lumière au lieu de la laisser traverser.
+        let grazing = max(-dot(in.normal.xyz, sight(place_of(in))), 0.0);
+        opacity *= mix(surface.alpha, 1.0, 0.02 + 0.98 * pow(1.0 - grazing, 5.0));
+    } else {
+        opacity *= surface.alpha;
+    }
     if !is_opaque(in.clip.xy, in.id, opacity) {
         discard;
     }
-    let buffers = fill_buffers(in);
+    var buffers = fill_buffers(in);
+    if is_water {
+        buffers.normal.w = NORMAL_WATER;
+        // L'eau n'est pas un métal : la place porte la force des vagues, plus fine près de zéro.
+        buffers.surface.y = sqrt(surface.strength / (1.0 + surface.strength));
+    }
+    if (surface.flags & (UPRIGHT | SWAYS)) == (UPRIGHT | SWAYS) {
+        // Au pied d'une touffe, les brins voisins cachent le ciel.
+        buffers.albedo = vec4f(buffers.albedo.rgb * mix(0.4, 1.15, in.spot.y * 0.5 + 0.5), buffers.albedo.a);
+    }
     var depth = in.clip.z;
     if (surface.flags & SOLID) != 0u {
         var away = dot(in.spot, in.spot);
@@ -296,7 +349,7 @@ struct Shade {
 }
 
 fn shadow_corner(id: u32, found: Dot, place: Corner) -> Shade {
-    var clip = view.clip * vec4f(found.position + place.offset, 1.0);
+    var clip = view.clip * vec4f(found.position + place.offset + place.bend, 1.0);
     // Un obstacle situé avant le volume couvert projette quand même son ombre.
     clip.z = min(clip.z, clip.w);
     return Shade(clip, place.spot, id, found.pixels);

@@ -49,6 +49,8 @@ pub(crate) struct Lens {
     near: f32,
     focal: f32,
     flat: bool,
+    /// Vue du soleil : les objets sans ombre n'y sont pas.
+    is_shadow: bool,
     spacing: f32,
     /// Origine des positions relatives, à l'image courante et à la précédente.
     origin: DVec3,
@@ -63,14 +65,16 @@ impl Lens {
             near: view.near,
             focal: view.focal,
             flat: view.flags & VIEW_FLAT != 0,
+            is_shadow: false,
             spacing: view.spacing,
             origin,
             past_origin,
         }
     }
 
-    /// Une source d'ombre doit voir les obstacles placés avant le volume qu'elle couvre.
-    pub fn without_near_plane(mut self) -> Self {
+    /// Vue d'une source d'ombre, qui doit voir les obstacles placés avant le volume qu'elle couvre.
+    pub fn casting(mut self) -> Self {
+        self.is_shadow = true;
         self.frustum.planes[4] = Vec4::W;
         self
     }
@@ -98,7 +102,8 @@ impl Selection {
             .map(|chunk| {
                 let mut part = Selection::default();
                 let mut stack = Vec::new();
-                for instance in chunk {
+                let shown = |instance: &&Instance| instance.shadow || !lens.is_shadow;
+                for instance in chunk.iter().filter(shown) {
                     if let Some(model) = library.get(instance.model) {
                         part.visit(model, instance, lens, &mut stack);
                     }

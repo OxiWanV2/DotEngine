@@ -31,11 +31,21 @@ pub struct Instance {
     /// Multiplie la couleur des points.
     pub tint: [u8; 3],
     pub seed: u32,
+    /// Fait de l'ombre au soleil.
+    pub shadow: bool,
 }
 
 impl Instance {
     pub fn new(model: ModelId, transform: Transform) -> Self {
-        Self { model, transform, past: transform, pose: None, tint: [255; 3], seed: 0 }
+        Self {
+            model,
+            transform,
+            past: transform,
+            pose: None,
+            tint: [255; 3],
+            seed: 0,
+            shadow: true,
+        }
     }
 }
 
@@ -58,6 +68,8 @@ pub struct Look(pub(crate) u32);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grade {
     pub exposure: f32,
+    /// Part de l'obscurité rattrapée la nuit, comme par un œil qui s'habitue : de 0 à 1.
+    pub adaptation: f32,
     pub contrast: f32,
     pub saturation: f32,
     /// Comprime les hautes lumières au lieu de les couper.
@@ -72,6 +84,7 @@ impl Default for Grade {
     fn default() -> Self {
         Self {
             exposure: 1.0,
+            adaptation: 0.62,
             contrast: 1.0,
             saturation: 1.0,
             tone: true,

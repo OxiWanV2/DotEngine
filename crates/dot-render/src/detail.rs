@@ -5,7 +5,7 @@ use wgpu::BufferUsages;
 
 use crate::bind;
 use crate::gpu::Gpu;
-use crate::raster::{DOTS, GpuLoose, HIDDEN, SCENE};
+use crate::raster::{DOTS, GpuLoose, HIDDEN, MOTION, SCENE};
 use crate::rules::Rules;
 
 /// Détails calculés ensemble pour un même point.
@@ -118,6 +118,7 @@ pub(crate) fn shader(gpu: &Gpu, translation: &str) -> wgpu::ShaderModule {
         "détails",
         &[
             SCENE,
+            MOTION,
             DOTS,
             include_str!("shaders/noise.wgsl"),
             include_str!("shaders/rule.wgsl"),
@@ -284,6 +285,7 @@ mod tests {
         let translation = wgsl_translation((1..).zip(programs));
         let sources = [
             SCENE,
+            MOTION,
             DOTS,
             include_str!("shaders/noise.wgsl"),
             include_str!("shaders/rule.wgsl"),

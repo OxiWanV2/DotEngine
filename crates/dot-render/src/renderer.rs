@@ -4,7 +4,7 @@ use glam::{DVec3, Vec2};
 
 use crate::environment::Ambiance;
 use crate::gpu::{Gpu, Result};
-use crate::library::Library;
+use crate::library::{Library, Prepared};
 use crate::overlay::Overlay;
 use crate::post::Post;
 use crate::profile::{Profiler, Recorder, attach};
@@ -13,7 +13,7 @@ use crate::scene::{FreeDot, Look, ModelId, Scene};
 use crate::select::{Lens, Selection};
 use crate::shadows::Shadows;
 use crate::targets::{PyramidBuilder, Targets};
-use crate::view::{Moment, ViewUniform};
+use crate::view::{Moment, VIEW_PAST, ViewUniform};
 
 /// Lissage de l'image dans le temps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -174,7 +174,12 @@ impl Renderer {
 
     /// Envoie un modèle sur le GPU. La hiérarchie est construite au passage si elle manque.
     pub fn add_model(&mut self, model: &Model) -> Result<ModelId> {
-        self.library.add(&self.gpu, model)
+        self.add_prepared(&Prepared::new(model)?)
+    }
+
+    /// Envoie sur le GPU un modèle préparé d'avance, sur un autre fil par exemple.
+    pub fn add_prepared(&mut self, prepared: &Prepared) -> Result<ModelId> {
+        self.library.add(&self.gpu, prepared)
     }
 
     /// Nombre de points d'un modèle, zéro s'il a été retiré.
@@ -231,6 +236,10 @@ impl Renderer {
         let past = self.past.unwrap_or(now);
         let mut view = ViewUniform::new(&now, &past, self.settings.spacing, self.frame, smooth);
         view.detail = self.settings.detail;
+        if smooth && targets.history.depth > 0 {
+            view.flags |= VIEW_PAST;
+        }
+        let view = view.blow(&scene.environment.wind, eye);
         self.raster.refresh_detail(&gpu, &self.library);
         let lens = Lens::new(&view, eye, past.camera.position);
         let selection = Selection::new(&self.library, &scene.instances, &lens);

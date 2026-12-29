@@ -79,7 +79,7 @@ fn wants_detail(id: u32, found: Dot) -> bool {
         return false;
     }
     let surface = surfaces[found.surface];
-    if surface.rule_size == 0u || (surface.flags & CUBE) != 0u {
+    if surface.rule_size == 0u || (surface.flags & (CUBE | UPRIGHT)) != 0u {
         return false;
     }
     let batch = batches[id / BATCH_DOTS];
@@ -380,7 +380,10 @@ fn show_child(id: u32, index: u32, level: u32, data: vec4u, child: ptr<function,
     let spot = child_spot(parent, index) * parent.radius;
     let height = f32(i32(data.x << 16u) >> 16u) / 32767.0 * surface.relief;
     let local = parent.place + parent.across * spot.x + parent.along * spot.y + parent.normal * height;
-    let position = move_point(instance.now, local);
+    let flat_ = normalize(turn(instance.now, parent.normal));
+    let rest = move_point(instance.now, local);
+    let foot = local.y * instance.scale;
+    let position = rest + displacement(surface, rest, flat_, foot, view.time);
     let normal = normalize(turn(instance.now, unpack_fine_normal(data.y)));
     if (surface.flags & SOLID) != 0u && dot(normal, sight(position)) > 0.25 {
         return false;
@@ -395,12 +398,13 @@ fn show_child(id: u32, index: u32, level: u32, data: vec4u, child: ptr<function,
     let light = unpack4x8unorm(data.w);
     (*child).position = position;
     (*child).radius = radius;
-    (*child).velocity = move_point(instance.past, local);
+    let past = move_point(instance.past, local);
+    (*child).velocity = past + displacement(surface, past - view.shift, flat_, foot, view.past_time);
     (*child).color = pack4x8unorm(vec4f(to_srgb(from_srgb(color.rgb) * tint), 1.0));
     (*child).normal = pack_fine_normal(normal);
     (*child).surface = parent.surface;
     (*child).light = pack4x8unorm(vec4f(color.a, light.x, light.y, f32(data.x >> 24u) / 255.0));
-    (*child).flat_normal = pack_fine_normal(normalize(turn(instance.now, parent.normal)));
+    (*child).flat_normal = pack_fine_normal(flat_);
     return true;
 }
 
