@@ -85,7 +85,7 @@ f -3 -2 -1
 
 const MATERIALS: &str = "
 newmtl damier
-Kd 1 1 1
+Kd 0 0 0
 map_Kd -s 1 1 1 images/damier.png
 newmtl rouge
 Kd 1 0 0
