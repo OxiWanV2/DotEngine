@@ -1,3 +1,4 @@
+use dot_render::wgpu::PollType;
 use dot_render::{Canvas, Gpu, Image};
 
 use crate::engine::{Config, Engine, Game};
@@ -42,12 +43,26 @@ impl<G: Game> Headless<G> {
         self.engine.advance(&mut self.game, elapsed);
     }
 
-    /// Dessine l'instant présent.
+    /// Dessine une image comme le ferait une fenêtre, et attend qu'elle soit finie.
+    pub fn draw(&mut self) -> Result<(), Failure> {
+        self.engine.draw(&self.canvas.view, self.canvas.size());
+        let done = PollType::wait_indefinitely();
+        self.engine.renderer.gpu().device.poll(done)?;
+        Ok(())
+    }
+
+    /// Dessine l'instant présent, une fois le paysage complet et le lissage posé.
     pub fn shoot(&mut self) -> Result<Image, Failure> {
+        self.engine.finish_landscape(1.0);
         for _ in 0..SETTLING {
             self.engine.advance(&mut self.game, 0.0);
             self.engine.draw(&self.canvas.view, self.canvas.size());
         }
+        self.read()
+    }
+
+    /// Dernière image dessinée.
+    pub fn read(&self) -> Result<Image, Failure> {
         Ok(self.canvas.read(self.engine.renderer.gpu()).map_err(EngineError::from)?)
     }
 }

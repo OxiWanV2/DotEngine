@@ -12,11 +12,15 @@ use crate::clock::Clock;
 use crate::error::{EngineError, Failure, Result};
 use crate::hud::Hud;
 use crate::input::Input;
+use crate::landscape::Landscape;
 use crate::models::ModelInfo;
 use crate::particles::Particles;
 use crate::solid::Solid;
 use crate::sounds::Sounds;
 use crate::world::{ObjectId, World};
+
+/// Part de la finesse d'un paysage attendue avant la première image d'un jeu.
+const FIRST_LOOK: f64 = 0.5;
 
 /// Un jeu : son état, et ce qu'il fait à chaque pas et à chaque image.
 pub trait Game: Sized {
@@ -108,6 +112,7 @@ pub struct Engine {
     pub window: Window,
     pub renderer: Renderer,
     sounds: Sounds,
+    landscape: Option<Landscape>,
     scene: Scene,
     cameras: Option<(Camera, Camera)>,
     is_cut: bool,
@@ -139,6 +144,7 @@ impl Engine {
             },
             renderer: Renderer::new(gpu, format, config.settings),
             sounds: Sounds::default(),
+            landscape: None,
             scene: Scene::default(),
             cameras: None,
             is_cut: false,
@@ -215,6 +221,33 @@ impl Engine {
         self.sounds.carry(&mut self.audio, &self.world, object, play)
     }
 
+    /// Entoure la caméra d'un paysage sans bords, à la place du précédent.
+    pub fn show_landscape(&mut self, mut landscape: Landscape) -> Result<()> {
+        self.hide_landscape();
+        landscape.enter(&mut self.world, &mut self.renderer)?;
+        self.landscape = Some(landscape);
+        Ok(())
+    }
+
+    pub fn hide_landscape(&mut self) {
+        if let Some(mut landscape) = self.landscape.take() {
+            landscape.leave(&mut self.world, &mut self.renderer);
+        }
+    }
+
+    pub fn landscape(&self) -> Option<&Landscape> {
+        self.landscape.as_ref()
+    }
+
+    /// Attend que le paysage soit fabriqué autour de la caméra, par exemple après un long
+    /// déplacement d'un seul coup. `share`, de 0 à 1, est la part de sa finesse dont on se contente
+    /// d'abord : le reste arrive pendant le jeu.
+    pub fn finish_landscape(&mut self, share: f64) {
+        if let Some(landscape) = &mut self.landscape {
+            landscape.finish(&mut self.world, &mut self.renderer, self.camera.position, share);
+        }
+    }
+
     /// Caméra de l'image en cours.
     pub fn shown_camera(&self) -> &Camera {
         &self.scene.camera
@@ -228,6 +261,7 @@ impl Engine {
 
     pub(crate) fn begin<G: Game>(&mut self) -> std::result::Result<G, Failure> {
         let game = G::start(self)?;
+        self.finish_landscape(FIRST_LOOK);
         // Les solides du décor doivent exister dès le premier pas.
         self.world.step(0.0);
         Ok(game)
@@ -259,6 +293,9 @@ impl Engine {
         self.camera = glided;
         self.hud.begin(self.window.size());
         game.frame(self);
+        if let Some(landscape) = &mut self.landscape {
+            landscape.follow(&mut self.world, &mut self.renderer, self.camera.position);
+        }
         self.world.refresh(self.clock.lag());
         self.input.leave_frame();
         self.compose();

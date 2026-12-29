@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,9 +9,9 @@ use dot_render::wgpu::{
 use glam::{DVec2, Vec2};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::PhysicalKey;
+use winit::keyboard::{Key as Meaning, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, WindowId};
 
 use crate::engine::{Config, Engine, Game, Window};
@@ -62,6 +63,8 @@ struct Live<G> {
     screen: Screen,
     #[cfg(feature = "gamepad")]
     pads: crate::pads::Pads,
+    /// Lettre produite par chaque touche enfoncée, qui peut changer avant qu'elle soit relâchée.
+    letters: HashMap<PhysicalKey, char>,
     last: Instant,
     applied: Window,
 }
@@ -83,6 +86,7 @@ impl<G: Game> Live<G> {
             screen,
             #[cfg(feature = "gamepad")]
             pads: crate::pads::Pads::open(),
+            letters: HashMap::new(),
             last: Instant::now(),
             applied,
         })
@@ -134,6 +138,32 @@ impl<G: Game> Live<G> {
         self.applied.clone_from(wanted);
     }
 
+    fn type_key(&mut self, event: &KeyEvent) {
+        let input = &mut self.engine.input;
+        if event.state.is_pressed() {
+            if let PhysicalKey::Code(key) = event.physical_key {
+                input.press(key);
+            }
+            if let Meaning::Character(text) = &event.logical_key
+                && let Some(letter) = text.chars().next()
+                && !event.repeat
+            {
+                self.letters.insert(event.physical_key, letter);
+                input.press(letter);
+            }
+            if let Some(text) = &event.text {
+                input.type_text(text);
+            }
+        } else {
+            if let PhysicalKey::Code(key) = event.physical_key {
+                input.release(key);
+            }
+            if let Some(letter) = self.letters.remove(&event.physical_key) {
+                input.release(letter);
+            }
+        }
+    }
+
     fn handle(&mut self, event: WindowEvent) {
         let input = &mut self.engine.input;
         match event {
@@ -146,15 +176,7 @@ impl<G: Game> Live<G> {
             }
             // Les appuis simulés par winit au retour du focus ne viennent pas du joueur.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
-                if let PhysicalKey::Code(key) = event.physical_key {
-                    match event.state {
-                        ElementState::Pressed => input.press(key),
-                        ElementState::Released => input.release(key),
-                    }
-                }
-                if let Some(text) = event.text.filter(|_| event.state.is_pressed()) {
-                    input.type_text(&text);
-                }
+                self.type_key(&event);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 input.point(DVec2::new(position.x, position.y).as_vec2());

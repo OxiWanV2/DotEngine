@@ -54,6 +54,8 @@ pub struct Object {
     pub tint: [u8; 3],
     /// Fait varier les détails d'un objet à l'autre. Choisie toute seule si elle vaut zéro.
     pub seed: u32,
+    /// Fait de l'ombre au soleil.
+    pub shadow: bool,
     /// Lampe portée par l'objet, placée dans son repère.
     pub lamp: Option<Lamp>,
     pub animator: Animator,
@@ -74,6 +76,7 @@ impl Default for Object {
             visible: true,
             tint: [255; 3],
             seed: 0,
+            shadow: true,
             lamp: None,
             animator: Animator::default(),
             solid: None,
@@ -95,6 +98,12 @@ impl Object {
 
     pub fn tinted(mut self, tint: [u8; 3]) -> Self {
         self.tint = tint;
+        self
+    }
+
+    /// Ne fait pas d'ombre : nuage, halo, décor trop lointain.
+    pub fn shadowless(mut self) -> Self {
+        self.shadow = false;
         self
     }
 
@@ -762,8 +771,8 @@ impl World {
                 let instance = &mut self.instances[slot as usize];
                 let past = if was_snapped { transform } else { instance.transform };
                 is_steady &= past == transform;
-                let (tint, seed) = (entry.object.tint, entry.object.seed);
-                *instance = Instance { model, transform, past, pose, tint, seed };
+                let Object { tint, seed, shadow, .. } = entry.object;
+                *instance = Instance { model, transform, past, pose, tint, seed, shadow };
             }
             None => {
                 if let Some(slot) = entry.instance.take() {
