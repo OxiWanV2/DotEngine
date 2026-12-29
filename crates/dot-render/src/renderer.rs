@@ -5,6 +5,7 @@ use glam::{DVec3, Vec2};
 use crate::environment::Ambiance;
 use crate::gpu::{Gpu, Result};
 use crate::library::{Library, Prepared};
+use crate::openness::Openness;
 use crate::overlay::Overlay;
 use crate::post::Post;
 use crate::profile::{Profiler, Recorder, attach};
@@ -42,6 +43,8 @@ pub struct Settings {
     /// Points de détail calculés au plus par image : ils sont ensuite gardés, et ceux qui manquent
     /// arrivent aux images suivantes.
     pub detail_budget: u32,
+    /// Carrés le long du côté d'une face de cube, au plus : 4, 8, 16 ou 32.
+    pub cube_grain: u32,
     pub smoothing: Smoothing,
     /// Distance couverte par les ombres du soleil.
     pub shadow_distance: f32,
@@ -58,6 +61,7 @@ impl Default for Settings {
             detail: 2.5,
             max_detail: 1 << 20,
             detail_budget: 1 << 17,
+            cube_grain: 16,
             smoothing: Smoothing::Temporal,
             shadow_distance: 160.0,
             shadow_size: 2048,
@@ -187,6 +191,12 @@ impl Renderer {
         self.library.get(model).map_or(0, |entry| entry.dot_count)
     }
 
+    /// Assombrit les endroits d'où l'on voit mal le ciel, ou n'en tient plus compte. La boîte reste
+    /// en place jusqu'à la suivante.
+    pub fn set_openness(&mut self, openness: Option<&Openness>) -> Result<()> {
+        self.ambiance.openness.set(&self.gpu, openness)
+    }
+
     pub fn remove_model(&mut self, model: ModelId) {
         self.library.remove(model);
     }
@@ -236,6 +246,7 @@ impl Renderer {
         let past = self.past.unwrap_or(now);
         let mut view = ViewUniform::new(&now, &past, self.settings.spacing, self.frame, smooth);
         view.detail = self.settings.detail;
+        view.grain = self.settings.cube_grain.min(32);
         if smooth && targets.history.depth > 0 {
             view.flags |= VIEW_PAST;
         }
@@ -254,7 +265,9 @@ impl Renderer {
         let distance = self.settings.shadow_distance;
         self.shadows.plan(&gpu, &self.raster, &self.library, scene, now.size, distance);
         let cascades = self.shadows.uniforms(eye);
-        self.ambiance.update(&gpu, &scene.environment, &scene.lamps, eye, cascades);
+        self.ambiance.update(&gpu, &scene.environment, &scene.lamps, eye, &view, cascades);
+        let elapsed = (self.past.is_some()).then_some(view.time - view.past_time);
+        self.post.expose(&gpu, &scene.grade, &self.ambiance, elapsed);
 
         let mut recorder = Recorder::new(&gpu, &mut self.profiler);
         self.shadows.draw(&mut recorder, &self.raster, &self.library, &targets.pyramid.blank);
@@ -283,23 +296,9 @@ impl Renderer {
         }
         self.post.fill_holes(&mut recorder, &self.main, targets);
         self.pyramids.build(&mut recorder.compute("pyramide"), &targets.pyramid);
-        self.post.shade(
-            &mut recorder,
-            &self.main,
-            targets,
-            &self.ambiance,
-            &self.shadows,
-            &scene.grade,
-        );
+        self.post.shade(&mut recorder, &self.main, targets, &self.ambiance, &self.shadows);
         let smoothing = self.settings.smoothing;
-        self.post.finish(
-            &mut recorder,
-            &self.main,
-            targets,
-            smoothing,
-            scene.grade.bloom > 0.0,
-            output,
-        );
+        self.post.finish(&mut recorder, &self.main, targets, smoothing, output);
         self.overlay.draw(&mut recorder, &self.library.shapes, &scene.marks, output, now.size);
         recorder.submit(self.raster.counters());
 

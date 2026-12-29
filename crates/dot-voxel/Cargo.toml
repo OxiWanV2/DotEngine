@@ -1,0 +1,25 @@
+[package]
+name = "dot-voxel"
+description = "Mondes en blocs de DotEngine : génération, modification, sauvegarde et mise en points"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+dot-core.workspace = true
+dot-format.workspace = true
+dot-material.workspace = true
+glam.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rayon.workspace = true
+
+[lints]
+workspace = true

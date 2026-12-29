@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
-use dot_core::pack::{Origin, dot_seed};
+use dot_core::pack::{FACES, Origin, dot_seed};
 use dot_core::rng::{hash, unit};
+use dot_core::voxel::Occupancy;
 use dot_core::{COVER, PointIndex, cell_radii};
-use dot_format::{Dot, MAX_DOT_SIZE, MAX_MATERIALS, Model, Tree};
-use glam::{Vec2, Vec3};
+use dot_format::{Dot, MAX_DOT_SIZE, MAX_MATERIALS, Model, Node, Shape, Tree};
+use glam::{IVec3, Vec2, Vec3, Vec3Swizzles};
 use rayon::prelude::*;
 
 use crate::error::MaterialError;
@@ -42,6 +43,28 @@ const MAX_STRETCH: f32 = 1.6;
 const AROUND: [Vec2; 4] =
     [Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(-0.5, 0.866_025_4), Vec2::new(-0.5, -0.866_025_4)];
 
+/// Au-delà, la quantification ne distinguerait plus les cases.
+const MOST_DOUBLED: f32 = 256.0;
+
+/// Prises sur une face de cube.
+const CORNERS: [Vec2; 4] =
+    [Vec2::new(-0.5, -0.5), Vec2::new(0.5, -0.5), Vec2::new(-0.5, 0.5), Vec2::new(0.5, 0.5)];
+
+/// Pour une matière percée, que quatre points jugeraient mal : ils passeraient tous à côté du cadre
+/// d'une vitre. Suite de Roberts, bien répartie jusqu'aux bords.
+const SCATTERED: [Vec2; 8] = {
+    let mut spots = [Vec2::ZERO; 8];
+    let mut index = 0;
+    while index < spots.len() {
+        let x = 0.5 + 0.754_877_7 * index as f32;
+        let y = 0.5 + 0.569_840_3 * index as f32;
+        spots[index] =
+            Vec2::new((x - x as i32 as f32) * 2.0 - 1.0, (y - y as i32 as f32) * 2.0 - 1.0);
+        index += 1;
+    }
+    spots
+};
+
 struct Surfaced {
     dot: Dot,
     light: [f32; 4],
@@ -52,6 +75,18 @@ struct Surfaced {
 ///
 /// Les points d'origine ne sont pas modifiés : la règle reste un réglage que l'on peut changer.
 pub fn bake(model: &Model) -> Result<Option<Baked>, MaterialError> {
+    bake_with(model, None)
+}
+
+/// Dit si la face entre une case et sa voisine est cachée.
+pub type Hides<'a> = &'a (dyn Fn(IVec3, IVec3) -> bool + Sync);
+
+/// Comme [`bake`], pour un morceau de grille dont les cases voisines sont ailleurs.
+pub fn bake_among(model: &Model, hides: Hides<'_>) -> Result<Option<Baked>, MaterialError> {
+    bake_with(model, Some(hides))
+}
+
+fn bake_with(model: &Model, hides: Option<Hides<'_>>) -> Result<Option<Baked>, MaterialError> {
     let mut rules = Vec::new();
     let mut rule_of = Vec::with_capacity(model.materials.len());
     let bounds = model.bounds();
@@ -75,14 +110,22 @@ pub fn bake(model: &Model) -> Result<Option<Baked>, MaterialError> {
         return Ok(None);
     }
 
-    let relief = rules.iter().map(|rule| rule.relief).fold(0.0, f32::max);
+    let known = match hides {
+        None => opaque_cells(model, &rules, &rule_of),
+        Some(_) => Vec::new(),
+    };
+
+    let mut moves = [false; MAX_MATERIALS];
+    for dot in model.dots.iter().filter(|dot| !is_cube(dot)) {
+        moves[usize::from(dot.material)] = true;
+    }
+    let moving = rule_of.iter().zip(moves).filter(|(_, moves)| *moves);
+    let relief = moving
+        .filter_map(|(rule, _)| rule.map(|rule| rules[usize::from(rule)].relief))
+        .fold(0.0, f32::max);
     let mut baked = Model { tree: model.tree.clone(), ..without_dots(model) };
-    if let Some(tree) = &mut baked.tree {
-        // Un point déplacé peut sortir du nœud qui le contenait.
-        for node in &mut tree.nodes {
-            node.min = node.min.map(|low| low - relief);
-            node.size += 2.0 * relief;
-        }
+    if let Some(tree) = baked.tree.as_mut().filter(|_| relief > 0.0) {
+        tree.nodes.iter_mut().for_each(|node| widen(node, relief, model.grid.is_some()));
     }
 
     let curvature = match rules.iter().any(|rule| rule.program.uses_curvature()) {
@@ -101,6 +144,13 @@ pub fn bake(model: &Model) -> Result<Option<Baked>, MaterialError> {
             let material = &model.materials[usize::from(dot.material)];
             let bend = curvature.get(index).copied().unwrap_or(0.0);
             match rule_of[usize::from(dot.material)] {
+                Some(rule) if is_cube(dot) => {
+                    let cells = known.get(usize::from(dot.group));
+                    let among_known =
+                        |_: IVec3, next: IVec3| cells.is_some_and(|cells| cells.contains(next));
+                    let faces = open_faces(model, dot, hides.unwrap_or(&among_known));
+                    apply_to_cube(dot, &rules[usize::from(rule)], unit(*seed), faces)
+                }
                 Some(rule) => {
                     let rule = &rules[usize::from(rule)];
                     let mut surfaced = apply(dot, rule, unit(*seed), bend);
@@ -128,6 +178,16 @@ pub fn bake(model: &Model) -> Result<Option<Baked>, MaterialError> {
     let origins = painted.iter().map(|surfaced| surfaced.origin).collect();
     let rule_of = share_surfaces(&mut baked, painted, &rule_of);
     Ok(Some(Baked { model: baked, rules, rule_of, origins }))
+}
+
+/// Un point déplacé peut sortir du nœud qui le contenait. Sur une grille, seuls des doublements
+/// gardent les cubes exactement à leur place.
+fn widen(node: &mut Node, relief: f32, is_grid: bool) {
+    let times = (2.0 * relief / node.size + 1.0).log2().ceil().exp2();
+    let is_aligned = is_grid && times <= MOST_DOUBLED;
+    let margin = if is_aligned { node.size * (times - 1.0) * 0.5 } else { relief };
+    node.min = node.min.map(|low| low - margin);
+    node.size += 2.0 * margin;
 }
 
 /// Applique les règles une fois pour toutes à un modèle qui ne sera jamais vu de près : une seule
@@ -255,16 +315,90 @@ fn apply(dot: &Dot, rule: &Rule, random: f32, curvature: f32) -> Surfaced {
     Surfaced { dot: result, light: painted.light(), origin }
 }
 
+fn is_cube(dot: &Dot) -> bool {
+    dot.shape == Shape::Cube.id()
+}
+
+/// Cases à travers lesquelles on ne voit pas, groupe par groupe : deux groupes peuvent s'écarter.
+fn opaque_cells(model: &Model, rules: &[Rule], rule_of: &[Option<u16>]) -> Vec<Occupancy> {
+    let Some(grid) = model.grid else { return Vec::new() };
+    let mut cells = vec![Occupancy::new(grid); model.groups.len()];
+    let is_opaque = |dot: &&Dot| {
+        let rule = rule_of[usize::from(dot.material)].map(|rule| &rules[usize::from(rule)]);
+        is_cube(dot) && dot.color[3] == u8::MAX && !rule.is_some_and(|rule| rule.program.pierces())
+    };
+    for dot in model.dots.iter().filter(is_opaque) {
+        if let Some(cells) = cells.get_mut(usize::from(dot.group)) {
+            cells.insert(cells.cell_of(dot.position.into()));
+        }
+    }
+    cells
+}
+
+fn open_faces(model: &Model, dot: &Dot, hides: Hides<'_>) -> u8 {
+    let Some(grid) = model.grid else { return 0b11_1111 };
+    let cell = ((Vec3::from(dot.position) - Vec3::from(grid.origin)) / grid.cell).floor();
+    let cell = cell.clamp(Vec3::splat(-1.0e9), Vec3::splat(1.0e9)).as_ivec3();
+    let open = |(bit, face): (usize, &IVec3)| u8::from(!hides(cell, cell + *face)) << bit;
+    FACES.iter().enumerate().map(open).sum()
+}
+
+fn paint_face<const N: usize>(
+    rule: &Rule,
+    site: &Site,
+    face: Vec3,
+    size: f32,
+    spots: &[Vec2; N],
+) -> [Painted; N] {
+    let (across, along) = (face.yzx(), face.zxy());
+    let place = |spot: Vec2| (face * 0.95 + across * spot.x + along * spot.y) * size * 0.5;
+    rule.program.paint_many(&spots.map(|spot| Site {
+        position: site.position + place(spot),
+        normal: face,
+        ..*site
+    }))
+}
+
+/// Un cube reste à sa place et prend la couleur moyenne de ses faces dégagées.
+fn apply_to_cube(dot: &Dot, rule: &Rule, piece: f32, faces: u8) -> Surfaced {
+    let site = site(dot, piece);
+    let shown = (0..FACES.len()).filter(|bit| faces >> bit & 1 == 1);
+    let mut taken = Vec::with_capacity(FACES.len() * 4);
+    for face in shown.map(|bit| FACES[bit].as_vec3()) {
+        if rule.program.pierces() {
+            taken.extend(paint_face(rule, &site, face, dot.size, &SCATTERED));
+        } else {
+            taken.extend(paint_face(rule, &site, face, dot.size, &CORNERS));
+        }
+    }
+    if taken.is_empty() {
+        taken.push(rule.program.paint(&site));
+    }
+    let painted = average(&taken);
+    let alpha = (f32::from(dot.color[3]) * painted.density).round() as u8;
+    let color = Painted { density: 1.0, ..painted }.tint(piece, alpha);
+    Surfaced {
+        dot: Dot { color, ..*dot },
+        light: painted.light(),
+        origin: Origin { size: dot.size, faces, ..Origin::default() },
+    }
+}
+
 fn average(taken: &[Painted]) -> Painted {
-    let mean =
-        |value: fn(&Painted) -> f32| taken.iter().map(value).sum::<f32>() / taken.len() as f32;
+    let count = taken.len() as f32;
+    let density = taken.iter().map(|one| one.density).sum::<f32>() / count;
+    // Ce qui manque ne compte pas dans l'aspect de ce qui reste.
+    let weight = |one: &Painted| if density > 0.0 { one.density / density } else { 1.0 } / count;
+    let mean = |value: fn(&Painted) -> f32| -> f32 {
+        taken.iter().map(|one| value(one) * weight(one)).sum()
+    };
     // Les couleurs se mélangent en lumière, approchée ici par le carré.
-    let light = taken.iter().map(|one| one.color * one.color).sum::<Vec3>() / taken.len() as f32;
+    let light: Vec3 = taken.iter().map(|one| one.color * one.color * weight(one)).sum();
     Painted {
         color: light.map(f32::sqrt),
         height: mean(|one| one.height),
         size: mean(|one| one.size),
-        density: mean(|one| one.density),
+        density,
         roughness: mean(|one| one.roughness),
         metallic: mean(|one| one.metallic),
         emission: mean(|one| one.emission),

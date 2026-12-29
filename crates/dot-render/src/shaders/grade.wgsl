@@ -2,6 +2,7 @@
 @group(0) @binding(1) var<uniform> grade: Grade;
 @group(0) @binding(2) var bloom_map: texture_2d<f32>;
 @group(0) @binding(3) var smooth_sampler: sampler;
+@group(0) @binding(4) var gaze_map: texture_2d<f32>;
 
 @fragment
 fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
@@ -11,7 +12,7 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     if grade.bloom > 0.0 {
         color = mix(color, textureSampleLevel(bloom_map, smooth_sampler, uv, 0.0).rgb, grade.bloom);
     }
-    color *= grade.exposure;
+    color *= grade.exposure * exp2(textureLoad(gaze_map, vec2i(0), 0).r);
     let away = (uv - 0.5) * 1.4;
     color *= 1.0 - grade.vignette * dot(away, away);
     let grey = dot(color, vec3f(0.2126, 0.7152, 0.0722));

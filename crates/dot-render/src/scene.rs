@@ -60,6 +60,19 @@ pub struct FreeDot {
     pub look: Look,
 }
 
+impl Default for FreeDot {
+    fn default() -> Self {
+        Self {
+            position: DVec3::ZERO,
+            velocity: Vec3::ZERO,
+            size: 0.1,
+            color: [255; 3],
+            normal: None,
+            look: Look::default(),
+        }
+    }
+}
+
 /// Aspect d'un point libre, à créer avec `Renderer::add_look`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Look(pub(crate) u32);

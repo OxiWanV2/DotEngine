@@ -8,8 +8,8 @@ use dot_format::Model;
 use dot_nature::{Land, MERGED, Rooted, TileKey};
 use dot_render::{ModelId, Prepared, RenderError, Renderer};
 use glam::{DVec2, DVec3};
-use rayon::ThreadPool;
 
+use crate::crew::{Crew, Pace};
 use crate::error::Result;
 use crate::solid::Solid;
 use crate::world::{Object, ObjectId, World};
@@ -25,7 +25,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const TILE_NAME: &str = "paysage";
 
 type Parts = Vec<Prepared>;
-type Arrival = (TileKey, std::result::Result<Parts, RenderError>);
+/// Rien, quand la fabrication a échoué en route.
+type Arrival = (TileKey, Option<std::result::Result<Parts, RenderError>>);
 
 #[derive(Debug)]
 enum State {
@@ -72,7 +73,7 @@ pub struct Landscape {
     pub quality: f64,
     /// Forme de chaque modèle de chaque espèce, si on ne la traverse pas.
     solids: Vec<Vec<Solid>>,
-    pool: Option<ThreadPool>,
+    crew: Crew,
     sender: Sender<Arrival>,
     arrivals: Receiver<Arrival>,
     tiles: HashMap<TileKey, State>,
@@ -85,14 +86,6 @@ pub struct Landscape {
     frame: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pace {
-    /// Sans ralentir le jeu, quitte à montrer d'abord des morceaux plus grossiers.
-    Smooth,
-    /// Avec tout le processeur, et seulement les morceaux définitifs.
-    Blocking,
-}
-
 struct Plan {
     eye: DVec3,
     pace: Pace,
@@ -103,21 +96,13 @@ struct Plan {
 
 impl Landscape {
     pub fn new(land: Land) -> Self {
-        let threads = std::thread::available_parallelism().map_or(4, usize::from);
-        // Un groupe à part : le jeu ne doit pas attendre derrière la fabrication du décor.
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads((threads / 3).clamp(1, 8))
-            .thread_name(|index| format!("paysage {index}"))
-            .build()
-            .inspect_err(|error| log::warn!("paysage fabriqué sans fil à part : {error}"))
-            .ok();
         let (sender, arrivals) = channel();
         Self {
             solids: vec![Vec::new(); land.plants.len()],
             land: Arc::new(land),
             reach: 6000.0,
             quality: 1.0,
-            pool,
+            crew: Crew::new("paysage"),
             sender,
             arrivals,
             tiles: HashMap::new(),
@@ -218,14 +203,16 @@ impl Landscape {
         let arrivals = if pace == Pace::Blocking { usize::MAX } else { ARRIVALS };
         for (key, parts) in self.arrivals.try_iter().take(arrivals) {
             self.building -= 1;
-            let models = parts
-                .and_then(|parts| parts.iter().map(|part| renderer.add_prepared(part)).collect());
+            let models = parts.map(|parts| -> std::result::Result<_, RenderError> {
+                parts?.iter().map(|part| renderer.add_prepared(part)).collect()
+            });
             let state = match models {
-                Ok(models) => State::Ready { models, seen: self.frame },
-                Err(error) => {
+                Some(Ok(models)) => State::Ready { models, seen: self.frame },
+                Some(Err(error)) => {
                     log::warn!("morceau de paysage impossible à afficher : {error}");
                     State::Broken
                 }
+                None => State::Broken,
             };
             self.tiles.insert(key, state);
         }
@@ -376,10 +363,9 @@ impl Landscape {
     }
 
     fn request(&mut self, wanted: Vec<(f64, TileKey)>, pace: Pace) {
-        let pool = self.pool.as_ref().filter(|_| pace == Pace::Smooth);
-        let workers = pool.map_or_else(rayon::current_num_threads, ThreadPool::current_num_threads);
+        let stock = self.crew.stock(pace);
         for (_, key) in wanted {
-            if self.building >= workers * 2 {
+            if self.building >= stock {
                 return;
             }
             if self.tiles.contains_key(&key) {
@@ -389,21 +375,19 @@ impl Landscape {
             self.building += 1;
             let (land, sender) = (self.land.clone(), self.sender.clone());
             let nursery = self.nursery.clone();
-            let build = move || {
+            let work = move || {
                 if let Some(grove) = grove_of(key) {
                     nursery.grow(&land, grove);
                 }
                 let tile = land.tile(key);
                 let parts = [Some(tile.ground), tile.cover, tile.water];
                 let filled = parts.into_iter().flatten().filter(|model| !model.dots.is_empty());
-                let prepared = filled.map(|model| Prepared::new(&model)).collect();
-                // Le jeu a pu se fermer entre-temps.
-                let _ = sender.send((key, prepared));
+                filled.map(|model| Prepared::new(&model)).collect()
             };
-            match pool {
-                Some(pool) => pool.spawn(build),
-                None => rayon::spawn(build),
-            }
+            // Le jeu a pu se fermer entre-temps.
+            self.crew.launch(pace, work, move |parts| {
+                let _ = sender.send((key, parts));
+            });
         }
     }
 

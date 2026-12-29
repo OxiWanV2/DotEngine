@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dot_core::rng::Rng;
 use dot_core::{Primitive, Transform};
@@ -117,6 +118,7 @@ fn chaque_forme_se_pose_a_plat_puis_s_endort_sur_chaque_sol() {
         ("plan", Arc::new(Shape::Ground(Ground::new(0.1, |_| 0.0))), 0.0),
         ("dalle", Arc::new(Shape::cuboid(Vec3::new(8.0, 1.0, 8.0))), -0.5),
         ("cases", Arc::new(Shape::Blocks(blocks)), 0.0),
+        ("monde", Arc::new(Shape::Blocks(Blocks::live(0.25, -9..9, |cell| cell.y < 0))), 0.0),
         ("points", Arc::new(dotted(Vec3::new(8.0, 1.0, 8.0), 0.5)), -0.5),
     ];
     for (name, shape) in bodies {
@@ -392,6 +394,26 @@ fn creuser_sous_une_caisse_endormie_la_fait_tomber() {
     scene.play(1.5);
     let place = scene.place(id).position;
     assert!((place.y - 0.3).abs() < 0.02, "{place}");
+}
+
+#[test]
+fn un_bloc_retire_d_un_monde_vivant_fait_tomber_ce_qu_il_porte() {
+    let mut scene = Scene::default();
+    let is_dug = Arc::new(AtomicBool::new(false));
+    let dug = is_dug.clone();
+    let is_filled = move |cell: IVec3| match cell.y {
+        0 => !dug.load(Ordering::Relaxed),
+        y => y < -2,
+    };
+    scene.fix(Shape::Blocks(Blocks::live(1.0, -9..9, is_filled)), Transform::IDENTITY);
+    let id = scene.drop(Shape::cuboid(Vec3::splat(0.6)), at(0.5, 1.31, 0.5), Body::default());
+    scene.play(1.5);
+    assert!(scene.space.is_asleep(id));
+    is_dug.store(true, Ordering::Relaxed);
+    scene.space.stir(DVec3::splat(0.5), 1.0);
+    scene.play(2.0);
+    let place = scene.place(id).position;
+    assert!((place.y + 1.7).abs() < 0.02, "{place}");
 }
 
 #[test]

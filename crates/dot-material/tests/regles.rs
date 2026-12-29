@@ -1,12 +1,14 @@
 #![allow(clippy::unwrap_used)]
 
+use dot_core::pack::{pack_node, unpack};
 use dot_core::rng::Rng;
+use dot_core::voxel::voxel_model;
 use dot_core::{Primitive, build_tree};
-use dot_format::{Dot, MAX_MATERIALS, Material, Model};
+use dot_format::{Dot, Group, MAX_MATERIALS, Material, Model, Shape};
 use dot_material::{
     Defaults, MAX_COST, MAX_SOURCE, Painted, Program, RuleError, Site, bake, flatten, library,
 };
-use glam::Vec3;
+use glam::{IVec3, Vec3};
 
 const DEFAULTS: Defaults =
     Defaults { roughness: 0.8, metallic: 0.0, emission: 0.0, translucency: 0.0 };
@@ -455,4 +457,88 @@ fn les_exemples_de_la_documentation_sont_valides() {
     for name in library::names() {
         assert!(guide.contains(&format!("`{name}`")), "« {name} » n'est pas documentée");
     }
+}
+
+fn cubes(rule: &str, cells: impl IntoIterator<Item = IVec3>) -> Model {
+    let cells = cells.into_iter().map(|cell| (cell, [90, 90, 90, 255], 0));
+    let mut model = voxel_model(0.5, cells);
+    model.materials[0].rule = Some(rule.into());
+    model
+}
+
+#[test]
+fn un_cube_reste_en_place_et_prend_la_teinte_de_ses_faces_degagees() {
+    let rule = "color = mix(#000000, #ffffff, step(0.5, n.y))\nheight = 0.2\nsize = 3";
+    let model = cubes(rule, [IVec3::ZERO, IVec3::Y, IVec3::X]);
+    let baked = bake(&model).unwrap().unwrap();
+    for (before, after) in model.dots.iter().zip(&baked.model.dots) {
+        assert_eq!((before.position, before.size), (after.position, after.size));
+    }
+    // Dans l'ordre : dessus caché, puis dessus dégagé parmi cinq faces.
+    let tones: Vec<u8> = baked.model.dots.iter().map(|dot| dot.color[0]).collect();
+    assert_eq!(tones, [0, 114, 114]);
+    let open: Vec<u32> = baked.origins.iter().map(|one| one.faces.count_ones()).collect();
+    assert_eq!(open, [4, 5, 5]);
+}
+
+#[test]
+fn un_cube_perce_ne_cache_pas_ses_voisins() {
+    let faces = |rule: &str| {
+        let baked = bake(&cubes(rule, [IVec3::ZERO, IVec3::X])).unwrap().unwrap();
+        (baked.origins[0].faces, baked.model.dots[0].color[3])
+    };
+    assert_eq!(faces("color = #ffffff"), (0b11_1110, 255));
+    assert_eq!(faces("density = 0.5"), (0b11_1111, 128));
+}
+
+#[test]
+fn une_vitre_garde_son_cadre_et_sa_couleur() {
+    let pane = "
+let side = abs(fract(vec(p.x, p.y, 0)) - 0.5)
+let rim = step(0.43, max(side.x, side.y))
+color = mix(#ff0000, #0000ff, rim)
+density = rim";
+    let baked = bake(&cubes(pane, [IVec3::ZERO])).unwrap().unwrap();
+    let [red, _, blue, alpha] = baked.model.dots[0].color;
+    assert!((20..200).contains(&alpha), "opacité moyenne : {alpha}");
+    assert!(red < 5 && blue > 250, "le vide ne teinte pas le cadre : {red} {blue}");
+}
+
+#[test]
+fn deux_groupes_qui_peuvent_s_ecarter_gardent_leur_face_commune() {
+    let mut model = cubes("color = #ffffff", [IVec3::ZERO, IVec3::X, IVec3::X * 2]);
+    model.groups.push(Group::new("porte"));
+    model.dots[2].group = 1;
+    let faces: Vec<u8> =
+        bake(&model).unwrap().unwrap().origins.iter().map(|one| one.faces).collect();
+    assert_eq!(faces, [0b11_1110, 0b11_0111, 0b11_1111]);
+}
+
+#[test]
+fn les_cubes_gardent_leur_place_exacte_parmi_des_points_deplaces() {
+    let mut model = cubes("height = 0.37", (0..9000).map(|i| IVec3::new(i % 90, 0, i / 90)));
+    model.dots.extend(ball("").dots);
+    build_tree(&mut model);
+    let baked = bake(&model).unwrap().unwrap().model;
+    for node in &baked.tree.as_ref().unwrap().nodes {
+        let dots = &baked.dots[node.dots()];
+        for (dot, packed) in dots.iter().zip(pack_node(node, dots, &mut Default::default())) {
+            let is_cube = dot.shape == Shape::Cube.id();
+            let gap = unpack(node, packed).position.distance(dot.position.into());
+            assert!(!is_cube || gap == 0.0, "décalé de {gap}");
+        }
+    }
+}
+
+#[test]
+fn un_noeud_minuscule_s_elargit_quand_meme() {
+    let mut model = cubes("", [IVec3::ZERO]);
+    model.dots.extend(ball("").dots);
+    model.materials[0].rule = Some("height = 900 * p.x".into());
+    build_tree(&mut model);
+    for node in &mut model.tree.as_mut().unwrap().nodes {
+        node.size = f32::from_bits(1);
+    }
+    let baked = bake(&model).unwrap().unwrap().model;
+    assert!(baked.tree.unwrap().nodes.iter().all(|node| node.size > 1.0 && node.size.is_finite()));
 }

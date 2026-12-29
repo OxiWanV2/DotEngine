@@ -13,6 +13,13 @@ struct Lamp {
 @group(0) @binding(9) var sky_sampler: sampler;
 @group(0) @binding(10) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(11) var shadow_sampler: sampler_comparison;
+@group(0) @binding(15) var openness_map: texture_3d<f32>;
+@group(0) @binding(16) var<storage, read> lamp_masks: array<u32>;
+
+// Grille des lampes, comme dans `lamps.rs`.
+const LAMP_TILE = 64u;
+const LAMP_SLICES = 64.0;
+const LAMP_WORDS = 8u;
 
 fn sky_at(direction: vec3f, level: f32) -> vec3f {
     let turn = atan2(direction.z, direction.x) / (2.0 * PI);
@@ -91,6 +98,23 @@ fn sun_visibility(p: vec3f, n: vec3f, pixel: vec2f) -> f32 {
     return 1.0;
 }
 
+// Part du ciel que voit une surface, prise dans la case qui la touche. Le bord de la boîte s'efface.
+fn openness_at(p: vec3f, n: vec3f) -> f32 {
+    let scale = ambiance.openness.w;
+    if scale == 0.0 {
+        return 1.0;
+    }
+    let size = ambiance.openness_size.xyz;
+    let spot = (p - ambiance.openness.xyz) * scale + n * 0.5;
+    let inside = min(spot, size - spot);
+    let edge = min(inside.x, min(inside.y, inside.z));
+    if edge <= 0.0 {
+        return 1.0;
+    }
+    let value = textureSampleLevel(openness_map, sky_sampler, (spot / size).xzy, 0.0).r;
+    return mix(1.0, value, smoothstep(0.0, 8.0, edge));
+}
+
 struct Skin {
     albedo: vec3f,
     normal: vec3f,
@@ -148,8 +172,26 @@ fn lamp_light(lamp: Lamp, p: vec3f, skin: Skin, eye: vec3f) -> vec3f {
     return lamp.color * strength * reflect_light(skin, eye, light);
 }
 
-// Brouillard exponentiel intégré le long du regard, teinté par le ciel à l'horizon.
-fn add_fog(color: vec3f, direction: vec3f, distance: f32) -> vec3f {
+fn light_of_lamps(pixel: vec2u, along: f32, p: vec3f, skin: Skin, eye: vec3f) -> vec3f {
+    let grid = (vec2u(view.size) + LAMP_TILE - 1u) / LAMP_TILE;
+    let tile = pixel / LAMP_TILE;
+    let slice = u32(clamp(log2(max(along, 1.0e-6)) * 4.0 + 16.0, 0.0, LAMP_SLICES - 1.0));
+    let across = (tile.y * grid.x + tile.x) * LAMP_WORDS;
+    let deep = (grid.x * grid.y + slice) * LAMP_WORDS;
+    var total = vec3f(0.0);
+    for (var word = 0u; word * 32u < ambiance.lamps; word++) {
+        var mask = lamp_masks[across + word] & lamp_masks[deep + word];
+        while mask != 0u {
+            total += lamp_light(lamps[word * 32u + firstTrailingBit(mask)], p, skin, eye);
+            mask &= mask - 1u;
+        }
+    }
+    return total;
+}
+
+// Brouillard exponentiel intégré le long du regard, teinté par le ciel à l'horizon. `open` est la
+// part du ciel qui l'éclaire.
+fn add_fog(color: vec3f, direction: vec3f, distance: f32, open: f32) -> vec3f {
     let density = ambiance.fog.x;
     if density <= 0.0 {
         return color;
@@ -163,5 +205,6 @@ fn add_fog(color: vec3f, direction: vec3f, distance: f32) -> vec3f {
     let level = normalize(vec3f(direction.x, max(direction.y, 0.02) * 0.4 + 0.02, direction.z));
     let toward_sun = max(dot(direction, ambiance.sun.xyz), 0.0);
     let glow = ambiance.sun_color.rgb * ambiance.fog.w * pow(toward_sun, 8.0) * 0.25;
-    return color * through + (sky_at(level, 0.0) + glow) * (1.0 - through);
+    let light = (sky_at(level, 0.0) + glow) * ambiance.fog_tint.rgb * open;
+    return color * through + light * (1.0 - through);
 }

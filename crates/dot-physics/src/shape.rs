@@ -76,6 +76,15 @@ impl Shape {
         }
     }
 
+    /// Sans limites, comme un sol ou un monde en blocs tenu par le jeu.
+    pub(crate) fn is_endless(&self) -> bool {
+        match self {
+            Self::Ground(_) => true,
+            Self::Blocks(blocks) => blocks.is_live(),
+            _ => false,
+        }
+    }
+
     /// Boîte englobante, ou rien si la forme est vide. Un sol n'a pas de limites.
     pub(crate) fn bounds(&self) -> Option<Aabb> {
         match self {
@@ -99,6 +108,14 @@ impl Shape {
         margin: f32,
         visit: &mut dyn FnMut(Contact),
     ) {
+        if let Self::Blocks(blocks) = self
+            && let Some((near, base)) = blocks.around(base)
+        {
+            let offset = base.as_vec3();
+            return near.touch(&probe.shifted(offset), margin, &mut |contact| {
+                visit(Contact { point: contact.point - offset, ..contact });
+            });
+        }
         let offset = base.as_vec3();
         let local = probe.shifted(offset);
         let mut back = |contact: Contact| {
@@ -131,6 +148,11 @@ impl Shape {
     }
 
     pub(crate) fn cast(&self, base: DVec3, direction: Vec3, reach: f32) -> Option<(f32, Vec3)> {
+        if let Self::Blocks(blocks) = self
+            && let Some((near, base)) = blocks.around(base)
+        {
+            return near.cast(&Ray::new(base.as_vec3(), direction), reach);
+        }
         let ray = Ray::new(base.as_vec3(), direction);
         match self {
             Self::Ball { radius } => cast_ball(&ray, Vec3::ZERO, *radius),

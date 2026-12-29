@@ -229,6 +229,7 @@ pub struct Program {
     pub(crate) full: Vec<Instruction>,
     pub(crate) relief: Vec<Instruction>,
     pub(crate) moves: bool,
+    pub(crate) pierces: bool,
     pub(crate) cost: u32,
 }
 
@@ -257,6 +258,11 @@ impl Program {
     /// La règle déplace des points le long de la normale.
     pub fn moves(&self) -> bool {
         self.moves
+    }
+
+    /// La règle laisse des vides dans la surface.
+    pub fn pierces(&self) -> bool {
+        self.pierces
     }
 
     pub fn cost(&self) -> u32 {

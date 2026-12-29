@@ -101,10 +101,12 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     var square = vec3f(0.0);
     var fresh = vec3f(0.0);
     var weight = 0.0;
+    var is_wet = false;
     for (var i = 0; i < 9; i++) {
         let offset = vec2i(i % 3 - 1, i / 3 - 1);
-        let sample = textureLoad(color_map, clamp(pixel + offset, vec2i(0), last), 0).rgb;
-        let color = to_chroma(compress(sample));
+        let sample = textureLoad(color_map, clamp(pixel + offset, vec2i(0), last), 0);
+        let color = to_chroma(compress(sample.rgb));
+        is_wet |= sample.a < 0.5;
         mean += color;
         square += color * color;
         // Distance entre le centre du pixel et l'endroit réellement échantillonné.
@@ -129,8 +131,22 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     }
 
     var past = to_chroma(compress(sample_history(uv)));
-    mean /= 9.0;
-    let spread = sqrt(max(square / 9.0 - mean * mean, vec3f(0.0))) * 1.25 + 1.0e-4;
+    var count = 9.0;
+    if is_wet {
+        // Neuf pixels peuvent tous tomber sur l'eau et faire oublier le fond : on regarde plus loin.
+        for (var i = 0; i < 25; i++) {
+            let offset = vec2i(i % 5 - 2, i / 5 - 2);
+            if max(abs(offset.x), abs(offset.y)) == 2 {
+                let sample = textureLoad(color_map, clamp(pixel + offset, vec2i(0), last), 0).rgb;
+                let color = to_chroma(compress(sample));
+                mean += color;
+                square += color * color;
+            }
+        }
+        count = 25.0;
+    }
+    mean /= count;
+    let spread = sqrt(max(square / count - mean * mean, vec3f(0.0))) * 1.25 + 1.0e-4;
     let offset = past - mean;
     let excess = max(max(abs(offset.x / spread.x), abs(offset.y / spread.y)), abs(offset.z / spread.z));
     past = mean + offset / max(excess, 1.0);

@@ -111,7 +111,7 @@ fn on_marche_sur_le_sol_et_les_rochers_arretent() {
 #[test]
 fn retirer_le_paysage_rend_tout() {
     let Some(mut play) = start() else { return };
-    play.engine.finish_landscape(1.0);
+    play.engine.finish_scenery(1.0);
     assert!(play.engine.world.len() > 100);
     assert!(play.engine.landscape().unwrap().progress().0 > 4);
     play.engine.hide_landscape();

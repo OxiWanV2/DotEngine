@@ -4,13 +4,14 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Vec3, Vec4};
 
 use crate::gpu::Gpu;
-use crate::heap::FrameBuffer;
+use crate::lamps::Lamps;
+use crate::openness::OpennessMap;
 use crate::shadows::CASCADES;
 use crate::sky::{self, Glow, Sky, SkyMap};
+use crate::view::ViewUniform;
 
 const PLAIN_SKY: u32 = 1;
 const SUN_SHADOWS: u32 = 2;
-pub(crate) const MAX_LAMPS: usize = 256;
 /// Écart de direction du soleil, en radians, à partir duquel le ciel est recalculé.
 const SUN_STEP: f32 = 0.002;
 /// Écart au-delà duquel on attend le nouveau ciel au lieu de le calculer en arrière-plan.
@@ -79,11 +80,14 @@ pub struct Fog {
     pub base: f32,
     /// Éclat du brouillard en direction du soleil.
     pub glow: f32,
+    /// Part de la lumière du ciel qu'il renvoie : blanche pour une brume, sombre et bleutée sous
+    /// l'eau.
+    pub tint: Vec3,
 }
 
 impl Default for Fog {
     fn default() -> Self {
-        Self { density: 0.0, falloff: 0.05, base: 0.0, glow: 1.0 }
+        Self { density: 0.0, falloff: 0.05, base: 0.0, glow: 1.0, tint: Vec3::ONE }
     }
 }
 
@@ -247,25 +251,17 @@ struct AmbianceUniform {
     moon: Vec4,
     /// Éclat du disque de la lune, puis celui des étoiles.
     moon_color: Vec4,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct GpuLamp {
-    position: Vec3,
-    reach: f32,
-    color: Vec3,
-    size: f32,
-    direction: Vec3,
-    edge: f32,
+    fog_tint: Vec4,
+    openness: [Vec4; 2],
 }
 
 /// Version GPU de l'environnement, recalculée seulement quand il change.
 #[derive(Debug)]
 pub(crate) struct Ambiance {
     pub uniform: wgpu::Buffer,
-    pub lamps: FrameBuffer,
+    pub lamps: Lamps,
     pub sky: wgpu::TextureView,
+    pub openness: OpennessMap,
     /// Combien de fois le sol reçoit moins de lumière qu'en plein jour, un au minimum.
     pub darkness: f32,
     texture: wgpu::Texture,
@@ -322,8 +318,9 @@ impl Ambiance {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            lamps: FrameBuffer::new(gpu, "lampes"),
+            lamps: Lamps::new(gpu),
             sky: texture.create_view(&Default::default()),
+            openness: OpennessMap::new(gpu),
             darkness: 1.0,
             texture,
             shown: None,
@@ -337,6 +334,7 @@ impl Ambiance {
         environment: &Environment,
         lamps: &[Lamp],
         eye: DVec3,
+        view: &ViewUniform,
         cascades: [CascadeUniform; CASCADES],
     ) {
         let physical = matches!(environment.sky, Sky::Atmosphere { .. });
@@ -384,14 +382,7 @@ impl Ambiance {
             _ => None,
         };
 
-        let mut nearest: Vec<GpuLamp> =
-            lamps.iter().filter(|lamp| lamp.reach > 0.0).map(|lamp| describe(lamp, eye)).collect();
-        if nearest.len() > MAX_LAMPS {
-            let distance = |lamp: &GpuLamp| lamp.position.length() - lamp.reach;
-            nearest.sort_unstable_by(|a, b| distance(a).total_cmp(&distance(b)));
-            nearest.truncate(MAX_LAMPS);
-        }
-        self.lamps.write(gpu, &nearest);
+        self.lamps.update(gpu, lamps, eye, view);
         let uniform = AmbianceUniform {
             sun: beam.direction.extend(beam.cosine()),
             sun_color: beam.color.extend(beam.cosine().acos().tan()),
@@ -404,7 +395,7 @@ impl Ambiance {
             ),
             background: plain.unwrap_or_default().extend(0.0),
             cascades,
-            lamps: nearest.len() as u32,
+            lamps: self.lamps.count,
             flags: (u32::from(plain.is_some()) * PLAIN_SKY) | (u32::from(shadows) * SUN_SHADOWS),
             sky_gain: gain,
             radius: environment.occlusion,
@@ -412,6 +403,8 @@ impl Ambiance {
             day_color: day.color.extend(0.0),
             moon: night.direction.extend(night.cosine()),
             moon_color: night.color.extend(environment.stars.max(0.0) * nightfall),
+            fog_tint: environment.fog.tint.extend(0.0),
+            openness: self.openness.uniform(eye),
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
     }
@@ -465,24 +458,6 @@ impl Ambiance {
                 wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             );
         }
-    }
-}
-
-fn describe(lamp: &Lamp, eye: DVec3) -> GpuLamp {
-    let (direction, edge) = match lamp.cone {
-        Some((direction, angle)) => (
-            direction.try_normalize().unwrap_or(Vec3::NEG_Y),
-            angle.clamp(1.0, 179.0).to_radians().cos(),
-        ),
-        None => (Vec3::NEG_Y, -1.0),
-    };
-    GpuLamp {
-        position: (lamp.position - eye).as_vec3(),
-        reach: lamp.reach,
-        color: lamp.color * lamp.intensity,
-        size: lamp.reach * 0.01,
-        direction,
-        edge,
     }
 }
 

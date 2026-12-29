@@ -3,6 +3,7 @@
 mod animator;
 mod app;
 mod clock;
+mod crew;
 mod engine;
 mod error;
 mod font;
@@ -16,6 +17,7 @@ mod pads;
 mod particles;
 mod solid;
 mod sounds;
+mod voxels;
 mod world;
 
 pub use animator::Animator;
@@ -31,11 +33,12 @@ pub use landscape::Landscape;
 pub use models::ModelInfo;
 pub use particles::{Effect, EffectId, Particles};
 pub use solid::Solid;
+pub use voxels::Voxels;
 pub use world::{Impact, Object, ObjectId, World};
 
 pub use {
     dot_audio as audio, dot_core as core, dot_format as format, dot_nature as nature,
-    dot_physics as physics, dot_render as render,
+    dot_physics as physics, dot_render as render, dot_voxel as voxel,
 };
 
 /// Ce dont presque tous les jeux ont besoin.
@@ -47,14 +50,19 @@ pub mod prelude {
     pub use dot_render::{
         Camera, Environment, Fog, Grade, Lamp, ModelId, Moon, Projection, Sky, Sun, Wind,
     };
+    pub use dot_voxel::{Chunk, Kind, Volume};
     pub use glam::{DVec2, DVec3, IVec3, Quat, Vec2, Vec3};
 
     pub use crate::{
         Anchor, Button, Config, Effect, EffectId, Engine, Failure, Game, Headless, Key, Landscape,
-        Object, ObjectId, Pad, Side, Solid, Style, run,
+        Object, ObjectId, Pad, Side, Solid, Style, Voxels, run,
     };
 }
 
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/PAYSAGES.md")]
 struct LandscapeGuide;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/BLOCS.md")]
+struct VoxelGuide;

@@ -144,13 +144,48 @@ fn stretch(offset: vec3f, normal: vec3f, flat_: vec3f) -> vec3f {
     return offset + along * dot(offset, along) * (most - 1.0);
 }
 
+// Un détail de cube est un carré posé sur une face.
+fn is_tile(id: u32) -> bool {
+    return is_generated(id) && (surfaces[generated[id & ~GENERATED].surface].flags & CUBE) != 0u;
+}
+
+fn tile_corner(id: u32, found: Dot, spot: vec2f) -> Corner {
+    let frame = generated[id & ~GENERATED].flat_normal;
+    let instance = instances[frame >> 3u];
+    var across = vec3f(0.0);
+    var along = vec3f(0.0);
+    across[((frame & 7u) + 1u) % 3u] = 1.0 / instance.scale;
+    along[((frame & 7u) + 2u) % 3u] = 1.0 / instance.scale;
+    let offset = turn(instance.now, across * spot.x + along * spot.y) * found.radius;
+    let lit = (surfaces[found.surface].flags & LIT) != 0u;
+    return still_corner(offset, spot, vec4f(found.normal, select(NORMAL_UNLIT, NORMAL_LIT, lit)));
+}
+
+// Un cube réduit à un disque prend l'orientation d'une de ses faces visibles, tirée au sort selon
+// la place qu'elle occupe à l'écran : vus ensemble, ils reçoivent la même lumière que de près.
+fn cube_normal(id: u32, found: Dot, direction: vec3f) -> vec3f {
+    let shares = face_shares(id, found);
+    let all = shares.x + shares.y + shares.z;
+    if all <= 0.0 {
+        return -direction;
+    }
+    let pick = unit(hash(id)) * all;
+    let axis = select(select(2u, 1u, pick < shares.x + shares.y), 0u, pick < shares.x);
+    return found.axes[axis] * -sign(dot(found.axes[axis], direction));
+}
+
 fn quad_corner(id: u32, found: Dot, corner: u32) -> Corner {
     let flags = surfaces[found.surface].flags;
     let spot = vec2f(vec2u(corner & 1u, corner >> 1u)) * 2.0 - 1.0;
+    if is_tile(id) {
+        return tile_corner(id, found, spot);
+    }
     let direction = sight(found.position);
 
     var normal = vec4f(-direction, NORMAL_NONE);
-    if found.has_normal {
+    if (flags & CUBE) != 0u {
+        normal = vec4f(cube_normal(id, found, direction), NORMAL_LIT);
+    } else if found.has_normal {
         // Une surface ouverte se regarde des deux côtés.
         let facing = dot(found.normal, direction) > 0.0 && (flags & SOLID) == 0u;
         normal = vec4f(select(found.normal, -found.normal, facing), NORMAL_LIT);
@@ -175,21 +210,20 @@ fn quad_corner(id: u32, found: Dot, corner: u32) -> Corner {
     }
     let radius = found.radius * select(1.0, extent(flags), (flags & CUBE) != 0u);
     var offset = (across * spot.x + along * spot.y) * radius;
+    if (flags & CUBE) != 0u {
+        // Au centre du cube, le disque serait sous les faces éclairées, donc dans leur ombre.
+        offset -= direction * found.radius;
+    }
     if surfaces[found.surface].relief > 0.0 && found.has_normal && (id & LOOSE) == 0u {
         offset = stretch(offset, normal.xyz, flat_normal(id));
     }
     return still_corner(offset, spot, normal);
 }
 
-fn cube_corner(found: Dot, corner: u32) -> Corner {
-    let direction = sight(found.position);
-    let face = corner / 6u;
-    // Deux triangles : 0 1 2, 2 1 3.
-    let step = corner % 6u;
-    let vertex = select(step, array(2u, 1u, 3u)[step % 3u], step >= 3u);
-    let spot = vec2f(vec2u(vertex & 1u, vertex >> 1u)) * 2.0 - 1.0;
-
-    let outward = found.axes[face] * select(1.0, -1.0, dot(found.axes[face], direction) > 0.0);
+// Une face d'un cube, numérotée comme dans `open_faces`.
+fn cube_corner(found: Dot, face: u32, corner: u32) -> Corner {
+    let spot = vec2f(vec2u(corner & 1u, corner >> 1u)) * 2.0 - 1.0;
+    let outward = found.axes[face % 3u] * select(1.0, -1.0, face >= 3u);
     let offset = outward + found.axes[(face + 1u) % 3u] * spot.x + found.axes[(face + 2u) % 3u] * spot.y;
     let lit = (surfaces[found.surface].flags & LIT) != 0u;
     let normal = vec4f(outward, select(NORMAL_UNLIT, NORMAL_LIT, lit));
@@ -205,9 +239,9 @@ fn quad(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32)
 
 @vertex
 fn cube(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Splat {
-    let id = list[index];
+    let id = list[index] & ~SIDE_MASK;
     let found = fetch(id);
-    return emit(id, found, cube_corner(found, corner));
+    return emit(id, found, cube_corner(found, (list[index] & SIDE_MASK) >> SIDE_SHIFT, corner));
 }
 
 // Opacité de la police en un point de la vignette.
@@ -229,9 +263,8 @@ fn coverage(spot: vec2f, flags: u32, pixels: f32) -> f32 {
 // Tramage : bruit de gradient entrelacé, décalé à chaque image et pour chaque point.
 fn threshold(pixel: vec2f, id: u32) -> f32 {
     let frame = f32(view.frame % 64u * (view.flags >> 1u & 1u));
-    let shifted = pixel + 5.588238 * frame;
-    let noise = fract(52.9829189 * fract(dot(shifted, vec2f(0.06711056, 0.00583715))));
-    return fract(noise + unit(hash(id)));
+    let noise = fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
+    return fract(noise + 0.618034 * frame + unit(hash(id)));
 }
 
 fn is_opaque(pixel: vec2f, id: u32, opacity: f32) -> bool {
@@ -251,7 +284,7 @@ fn fill_buffers(in: Splat) -> Buffers {
     let surface = surfaces[surface_of(id)];
     var out: Buffers;
     // L'opacité retient si la surface est fermée, ce qui autorise à combler ses trous.
-    let closed = (surface.flags & (SOLID | SOFT)) == SOLID && surface.alpha >= 1.0;
+    let closed = (surface.flags & (SOLID | SOFT | PIERCED)) == SOLID && surface.alpha >= 1.0;
     var color: vec3f;
     out.surface = vec4f(surface.light.xy, encode_emission(surface.light.z), surface.light.w);
     if is_generated(id) {
@@ -298,7 +331,15 @@ fn place_of(in: Splat) -> vec3f {
 @fragment
 fn paint(in: Splat) -> Bulged {
     let surface = surfaces[surface_of(in.id)];
-    var opacity = coverage(in.spot, surface.flags, in.pixels);
+    let is_square = is_tile(in.id);
+    var opacity: f32;
+    if is_square {
+        // L'opacité d'une surface percée est déjà la moyenne de ses vides.
+        let own = unpack4x8unorm(generated[in.id & ~GENERATED].color).a;
+        opacity = own / select(1.0, surface.alpha, (surface.flags & PIERCED) != 0u);
+    } else {
+        opacity = coverage(in.spot, surface.flags, in.pixels);
+    }
     let is_water = (surface.flags & WAVES) != 0u && in.normal.w == NORMAL_LIT;
     if is_water {
         // Une eau rasante renvoie la lumière au lieu de la laisser traverser.
@@ -307,7 +348,8 @@ fn paint(in: Splat) -> Bulged {
     } else {
         opacity *= surface.alpha;
     }
-    if !is_opaque(in.clip.xy, in.id, opacity) {
+    // Deux gouttes qui se chevauchent ne rendent pas l'eau plus opaque : elles partagent leur tramage.
+    if !is_opaque(in.clip.xy, select(in.id, 0u, is_water), opacity) {
         discard;
     }
     var buffers = fill_buffers(in);
@@ -321,7 +363,7 @@ fn paint(in: Splat) -> Bulged {
         buffers.albedo = vec4f(buffers.albedo.rgb * mix(0.4, 1.15, in.spot.y * 0.5 + 0.5), buffers.albedo.a);
     }
     var depth = in.clip.z;
-    if (surface.flags & SOLID) != 0u {
+    if (surface.flags & SOLID) != 0u && !is_square {
         var away = dot(in.spot, in.spot);
         if (surface.flags & ROUND) != 0u && (view.flags & VIEW_STOCHASTIC) != 0u {
             // Les bords tramés se fondent une fois plusieurs images accumulées.
@@ -372,9 +414,10 @@ fn quad_shadow(@builtin(vertex_index) corner: u32, @builtin(instance_index) inde
 
 @vertex
 fn cube_shadow(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Shade {
-    let id = list[index];
+    let id = list[index] & ~SIDE_MASK;
     let found = fetch(id);
-    return shadow_corner(id, found, cube_corner(found, corner));
+    let face = (list[index] & SIDE_MASK) >> SIDE_SHIFT;
+    return shadow_corner(id, found, cube_corner(found, face, corner));
 }
 
 @fragment

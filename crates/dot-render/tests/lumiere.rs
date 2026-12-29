@@ -4,8 +4,8 @@ mod commun;
 
 use dot_core::{Primitive, Transform};
 use dot_format::{Dot, Model};
-use dot_render::{Camera, Environment, Image, Instance, Lamp, Scene, Sky, Sun};
-use glam::{DVec3, Vec2, Vec3};
+use dot_render::{Camera, Environment, Image, Instance, Lamp, Openness, Scene, Sky, Sun};
+use glam::{DVec3, UVec3, Vec2, Vec3};
 
 use commun::{GREEN, HEIGHT, WIDTH, is_green, luminance, open, renderer, share, shoot, unlit};
 
@@ -122,6 +122,65 @@ fn une_lampe_n_eclaire_que_sa_portee() {
 }
 
 #[test]
+fn les_lampes_hors_champ_ne_prennent_pas_la_place_des_autres() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    let floor = renderer.add_model(&floor()).unwrap();
+    let camera = Camera::looking_at(DVec3::new(0.0, 5.0, 6.0), DVec3::ZERO);
+    let mut environment = Environment::plain(Vec3::ZERO);
+    environment.night = Vec3::ZERO;
+    let lamp = |position: DVec3| Lamp { position, reach: 1.5, ..Lamp::default() };
+    let behind = (0..600).map(|index| lamp(DVec3::new(f64::from(index % 10), 7.0, 9.0)));
+    let mut scene = Scene {
+        camera,
+        instances: vec![Instance::new(floor, Transform::IDENTITY)],
+        lamps: behind.chain([lamp(DVec3::new(-3.0, 0.5, 0.0))]).collect(),
+        environment,
+        ..Default::default()
+    };
+    scene.grade.bloom = 0.0;
+    let image = shoot(&mut renderer, &scene, 1);
+    let at = |x: f64| light_at(&image, &camera, DVec3::new(x, 0.0, 0.0));
+    assert!(at(-3.0) > 0.1, "sous la lampe : {}", at(-3.0));
+    assert!(at(3.0) < 1.0e-3, "loin d'elle : {}", at(3.0));
+}
+
+#[test]
+fn le_ciel_n_eclaire_pas_une_case_fermee() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    let floor = renderer.add_model(&floor()).unwrap();
+    let camera = Camera::looking_at(DVec3::new(0.0, 5.0, 6.0), DVec3::ZERO);
+    let scene = Scene {
+        camera,
+        instances: vec![Instance::new(floor, Transform::IDENTITY)],
+        environment: overcast(),
+        ..Default::default()
+    };
+    let size = UVec3::new(40, 24, 40);
+    let columns = (0..size.y * size.z).flat_map(|_| 0..size.x);
+    let mut openness = Openness {
+        origin: DVec3::new(-20.0, -12.0, -20.0),
+        cell: 1.0,
+        size,
+        values: columns.map(|x| if x < 20 { 0 } else { 255 }).collect(),
+    };
+    let mut lights = |openness: Option<&Openness>| {
+        renderer.set_openness(openness).unwrap();
+        let image = shoot(&mut renderer, &scene, 1);
+        [-2.0, 2.0].map(|x| light_at(&image, &camera, DVec3::new(x, 0.0, 0.0)))
+    };
+    let [left, right] = lights(None);
+    let [closed, open] = lights(Some(&openness));
+    assert!(closed < left * 0.01, "case fermée : {closed} au lieu de {left}");
+    assert!((open / right - 1.0).abs() < 0.02, "case ouverte : {open} au lieu de {right}");
+    assert_eq!(lights(None), [left, right]);
+
+    openness.values.pop();
+    assert!(renderer.set_openness(Some(&openness)).is_err());
+}
+
+#[test]
 fn un_recoin_recoit_moins_de_lumiere() {
     let Some(gpu) = open() else { return };
     let mut renderer = renderer(&gpu);
@@ -184,6 +243,9 @@ fn le_brouillard_efface_le_lointain() {
     scene.environment.fog.falloff = 0.0;
     let image = shoot(&mut renderer, &scene, 1);
     assert_eq!(share(&image, is_green), 0.0);
+    scene.environment.fog.tint = Vec3::new(0.05, 0.2, 0.4);
+    let image = shoot(&mut renderer, &scene, 1);
+    assert!(share(&image, |[red, green, blue, _]| red < green && green < blue) > 0.99);
 }
 
 #[test]

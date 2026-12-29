@@ -57,6 +57,11 @@ impl BloomChain {
     pub fn image(&self) -> &wgpu::TextureView {
         &self.levels[0]
     }
+
+    /// L'image réduite à quelques dizaines de pixels.
+    pub fn glance(&self) -> &wgpu::TextureView {
+        &self.levels[LEVELS as usize - 1]
+    }
 }
 
 impl Bloom {

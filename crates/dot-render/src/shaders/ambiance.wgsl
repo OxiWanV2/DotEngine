@@ -26,6 +26,10 @@ struct Ambiance {
     moon: vec4f,
     // Luminance du disque, puis éclat des étoiles.
     moon_color: vec4f,
+    fog_tint: vec4f,
+    // Coin de la boîte et cases par unité, zéro sans boîte, puis nombre de cases.
+    openness: vec4f,
+    openness_size: vec4f,
 }
 
 const PLAIN_SKY = 1u;

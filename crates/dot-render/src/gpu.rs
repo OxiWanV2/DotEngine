@@ -12,6 +12,8 @@ pub enum RenderError {
     Surface(#[from] wgpu::CreateSurfaceError),
     #[error("mémoire du GPU insuffisante pour {0} points")]
     OutOfMemory(u64),
+    #[error("carte d'ouverture impossible : {count} valeurs pour {size} cases")]
+    Openness { size: glam::UVec3, count: usize },
     #[error(transparent)]
     Material(#[from] dot_material::MaterialError),
     #[error("lecture de l'image rendue impossible : {0}")]

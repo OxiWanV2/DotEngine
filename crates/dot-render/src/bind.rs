@@ -13,6 +13,7 @@ pub(crate) enum Slot {
     Texel,
     Filtered,
     FilteredArray,
+    FilteredVolume,
     Integer,
     DepthArray,
     Canvas(TextureFormat),
@@ -39,6 +40,7 @@ impl Slot {
             Slot::Filtered => texture(float(true), TextureViewDimension::D2),
             Slot::Integer => texture(TextureSampleType::Uint, TextureViewDimension::D2),
             Slot::FilteredArray => texture(float(true), TextureViewDimension::D2Array),
+            Slot::FilteredVolume => texture(float(true), TextureViewDimension::D3),
             Slot::DepthArray => texture(TextureSampleType::Depth, TextureViewDimension::D2Array),
             Slot::Canvas(format) => BindingType::StorageTexture {
                 access: StorageTextureAccess::WriteOnly,

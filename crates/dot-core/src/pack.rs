@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
-use dot_format::{Dot, LOD_STEPS, Node, decode_normal};
-use glam::Vec3;
+use dot_format::{Dot, LOD_STEPS, Node, Shape, decode_normal};
+use glam::{IVec3, Vec3};
 
 use crate::rng::hash;
 
@@ -129,21 +129,29 @@ pub struct Origin {
     pub curvature: f32,
     /// Diamètre de la surface que ses détails doivent couvrir, nul s'il n'en montre pas.
     pub size: f32,
+    /// Faces dégagées d'un cube, dans l'ordre de [`FACES`].
+    pub faces: u8,
 }
+
+/// Direction de chaque face d'un cube.
+pub const FACES: [IVec3; 6] =
+    [IVec3::X, IVec3::Y, IVec3::Z, IVec3::NEG_X, IVec3::NEG_Y, IVec3::NEG_Z];
 
 /// État d'un point avant sa règle, pour la rejouer de près.
 ///
 /// | Mot | Bits |
 /// | --- | --- |
-/// | 0 | hauteur sur 11, courbure sur 5, normale sur 16 |
+/// | 0 | hauteur (ou faces d'un cube) sur 11, courbure sur 5, normale sur 16 |
 /// | 1 | rouge, vert, bleu, taille à couvrir |
 pub fn pack_origin(dot: &Dot, origin: Origin) -> [u32; 2] {
     let level = |value: f32, half: f32| (value.clamp(-1.0, 1.0) * half + half).round() as u32;
     let [red, green, blue, _] = dot.color.map(u32::from);
+    let shift = match dot.shape == Shape::Cube.id() {
+        true => origin.faces.into(),
+        false => level(origin.height, 1023.0),
+    };
     [
-        level(origin.height, 1023.0)
-            | level(origin.curvature, 15.0) << 11
-            | u32::from(pack_normal(dot.normal())) << 16,
+        shift | level(origin.curvature, 15.0) << 11 | u32::from(pack_normal(dot.normal())) << 16,
         red | green << 8 | blue << 16 | u32::from(pack_size(origin.size)) << 24,
     ]
 }

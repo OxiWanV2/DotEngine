@@ -270,6 +270,11 @@ impl Space {
         });
     }
 
+    /// Réveille les corps proches d'un endroit dont le décor vient de changer.
+    pub fn stir(&mut self, place: DVec3, reach: f32) {
+        self.disturbed.push(Aabb::in_world(place, Vec3::splat(reach)));
+    }
+
     /// `edit` rend vrai si la forme a changé.
     fn alter(&mut self, id: ColliderId, edit: impl FnOnce(&mut Collider) -> bool) {
         if self.get(id).is_none() {
@@ -612,7 +617,7 @@ impl Space {
         entry.bounds = Aabb::NOWHERE;
         entry.home = match entry.collider.shape.bounds() {
             None => Home::Empty,
-            Some(_) if matches!(*entry.collider.shape, Shape::Ground(_)) => Home::Endless,
+            Some(_) if entry.collider.shape.is_endless() => Home::Endless,
             Some(bounds) => {
                 entry.bounds = place_bounds(&entry.collider.place, &bounds);
                 Home::Loose

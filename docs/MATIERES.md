@@ -13,6 +13,7 @@ Le moteur évalue la règle autant de fois que nécessaire. De loin, un point su
 - [Fonctions](#fonctions)
 - [Couches](#couches)
 - [Dessiner dans un point](#dessiner-dans-un-point)
+- [Matières sur un cube](#matières-sur-un-cube)
 - [Matières fournies](#matières-fournies)
 - [Coût et limites](#coût-et-limites)
 - [Depuis le code](#depuis-le-code)
@@ -151,6 +152,12 @@ translucency = 0.6
 ```
 
 `density` découpe la silhouette : là où elle vaut zéro, le point n'est pas dessiné.
+
+## Matières sur un cube
+
+Un point en forme de cube garde des faces planes et des arêtes droites. De près, chaque face est découpée en carrés égaux, seize par côté au départ (`Settings::cube_grain`), et la règle est évaluée au centre de chacun. `height` avance ou recule un carré, `density` le retire.
+
+[BLOCS.md](BLOCS.md) montre comment en faire les textures d'un monde en blocs.
 
 ## Matières fournies
 
