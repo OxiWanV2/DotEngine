@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use dot_audio::{Audio, Listener, Play, Sound, VoiceId};
 use dot_format::Model;
 use dot_render::wgpu::{TextureFormat, TextureView};
 use dot_render::{
@@ -8,13 +9,14 @@ use dot_render::{
 use glam::Vec2;
 
 use crate::clock::Clock;
-use crate::error::{Failure, Result};
+use crate::error::{EngineError, Failure, Result};
 use crate::hud::Hud;
 use crate::input::Input;
 use crate::models::ModelInfo;
 use crate::particles::Particles;
 use crate::solid::Solid;
-use crate::world::World;
+use crate::sounds::Sounds;
+use crate::world::{ObjectId, World};
 
 /// Un jeu : son état, et ce qu'il fait à chaque pas et à chaque image.
 pub trait Game: Sized {
@@ -100,8 +102,12 @@ pub struct Engine {
     pub dots: Vec<FreeDot>,
     pub particles: Particles,
     pub hud: Hud,
+    pub audio: Audio,
+    /// Oreilles du joueur, quand elles ne sont pas à la place de la caméra.
+    pub ears: Option<Listener>,
     pub window: Window,
     pub renderer: Renderer,
+    sounds: Sounds,
     scene: Scene,
     cameras: Option<(Camera, Camera)>,
     is_cut: bool,
@@ -122,6 +128,8 @@ impl Engine {
             dots: Vec::new(),
             particles: Particles::default(),
             hud: Hud::default(),
+            audio: Audio::silent(),
+            ears: None,
             window: Window {
                 title: config.title.clone(),
                 fullscreen: config.fullscreen,
@@ -130,6 +138,7 @@ impl Engine {
                 ..Window::default()
             },
             renderer: Renderer::new(gpu, format, config.settings),
+            sounds: Sounds::default(),
             scene: Scene::default(),
             cameras: None,
             is_cut: false,
@@ -186,6 +195,26 @@ impl Engine {
         self.world.models.get(id).map(|info| &**info)
     }
 
+    /// Charge un son du dossier des ressources, au format WAV. Le même fichier n'est lu qu'une
+    /// fois.
+    pub fn load_sound(&mut self, file: impl AsRef<Path>) -> Result<Sound> {
+        let file = file.as_ref();
+        if let Some(known) = self.sounds.known(file) {
+            return Ok(known);
+        }
+        let path = self.world.models.resolve(file)?;
+        let sound = Sound::load(&path).map_err(|source| EngineError::Sound { path, source })?;
+        self.sounds.keep(file, &sound);
+        Ok(sound)
+    }
+
+    /// Joue un son qui suit un objet. `play.place` est alors un point du repère de l'objet.
+    ///
+    /// Quand l'objet disparaît, un son en boucle s'éteint et les autres finissent sur place.
+    pub fn play_on(&mut self, object: ObjectId, play: Play) -> VoiceId {
+        self.sounds.carry(&mut self.audio, &self.world, object, play)
+    }
+
     /// Caméra de l'image en cours.
     pub fn shown_camera(&self) -> &Camera {
         &self.scene.camera
@@ -233,6 +262,7 @@ impl Engine {
         self.world.refresh(self.clock.lag());
         self.input.leave_frame();
         self.compose();
+        self.sound();
         if self.camera == glided {
             self.camera = placed;
         } else {
@@ -251,6 +281,18 @@ impl Engine {
         scene.dots.clone_from(&self.dots);
         self.particles.gather(&mut scene.dots);
         std::mem::swap(&mut scene.marks, &mut self.hud.marks);
+    }
+
+    fn sound(&mut self) {
+        let Camera { position, rotation, projection } = self.camera;
+        let depth = match projection {
+            Projection::Flat { height, .. } => Some(height),
+            Projection::Perspective { .. } => None,
+        };
+        self.audio.listener = self.ears.unwrap_or(Listener { position, rotation, depth });
+        let elapsed = self.clock.delta();
+        self.sounds.follow(&mut self.audio, &self.world, elapsed);
+        self.audio.update(elapsed);
     }
 
     pub(crate) fn draw(&mut self, output: &TextureView, size: (u32, u32)) {

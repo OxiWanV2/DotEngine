@@ -14,6 +14,7 @@ mod models;
 mod pads;
 mod particles;
 mod solid;
+mod sounds;
 mod world;
 
 pub use animator::Animator;
@@ -30,10 +31,14 @@ pub use particles::{Effect, EffectId, Particles};
 pub use solid::Solid;
 pub use world::{Impact, Object, ObjectId, World};
 
-pub use {dot_core as core, dot_format as format, dot_physics as physics, dot_render as render};
+pub use {
+    dot_audio as audio, dot_core as core, dot_format as format, dot_physics as physics,
+    dot_render as render,
+};
 
 /// Ce dont presque tous les jeux ont besoin.
 pub mod prelude {
+    pub use dot_audio::{Audio, Bus, Play, Room, Sound, Synth, VoiceId};
     pub use dot_core::{Joint, Primitive, Transform};
     pub use dot_format::{Dot, Material, Model, Shape};
     pub use dot_physics::{Blocks, Body, Filter, Walker};

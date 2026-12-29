@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+dot-audio.workspace = true
 dot-core.workspace = true
 dot-format.workspace = true
 dot-physics.workspace = true
@@ -26,7 +27,9 @@ winit.workspace = true
 dot-material.workspace = true
 
 [features]
-default = ["gamepad"]
+default = ["audio", "gamepad"]
+# Haut-parleurs. Demande libasound pour compiler sous Linux.
+audio = ["dot-audio/output"]
 # Manettes. Demande libudev pour compiler sous Linux.
 gamepad = ["dep:gilrs"]
 
