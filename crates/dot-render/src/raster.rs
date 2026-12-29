@@ -13,6 +13,7 @@ use crate::view::ViewUniform;
 
 pub(crate) const SCENE: &str = include_str!("shaders/scene.wgsl");
 pub(crate) const DOTS: &str = include_str!("shaders/dots.wgsl");
+pub(crate) const HIDDEN: &str = include_str!("shaders/hidden.wgsl");
 /// Début des arguments de chaque appel indirect.
 const DRAW_QUADS: u64 = 16;
 const DRAW_CUBES: u64 = 32;
@@ -148,7 +149,8 @@ impl ViewBuffers {
         write(&self.cull, &[self.draw_count, selection.batches, pyramid.0, pyramid.1]);
         let comfort = detail / 10 * 9;
         write(&self.room, &[selection.batches, dots, packs, wishes, budget, comfort, kept]);
-        write(&self.sort, &[self.loose_count, dots, detail, packs, wishes, budget]);
+        let usable = u32::from(pyramid.0 > 0);
+        write(&self.sort, &[self.loose_count, dots, detail, packs, wishes, budget, usable]);
         self.group = Some(bind::group(
             &gpu.device,
             &raster.view_layout,
@@ -184,11 +186,12 @@ impl Raster {
             device,
             "tri",
             COMPUTE,
-            &[Write, Write, Write, Uniform, Write, Write, Write, Write],
+            &[Write, Write, Write, Uniform, Write, Write, Write, Write, Texel],
         );
         let list_layout = bind::layout(device, "liste", DRAW, &[Read, Read]);
 
-        let cull = bind::shader(device, "masquage", &[SCENE, include_str!("shaders/cull.wgsl")]);
+        let cull =
+            bind::shader(device, "masquage", &[SCENE, HIDDEN, include_str!("shaders/cull.wgsl")]);
         let arguments =
             bind::shader(device, "arguments", &[include_str!("shaders/arguments.wgsl")]);
         let classify = detail::shader(gpu, &dot_material::wgsl_translation(std::iter::empty()));
@@ -325,6 +328,7 @@ impl Raster {
                 detail.store.generated.as_entire_binding(),
                 detail.store.cache.as_entire_binding(),
                 detail.store.kept.as_entire_binding(),
+                bind::view(pyramid),
             ],
         );
 

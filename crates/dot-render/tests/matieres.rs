@@ -143,3 +143,34 @@ fn une_place_limitee_grossit_les_details_sans_trouer() {
     assert!((500..=4096).contains(&detail), "{detail}");
     assert!(share(&image, is_background) < 2.0e-4);
 }
+
+#[test]
+fn une_vue_trop_chargee_finit_par_se_stabiliser() {
+    let Some(gpu) = open() else { return };
+    let settings = Settings { max_detail: 1 << 14, detail_budget: 4096, ..settings() };
+    let mut renderer = Renderer::new(&gpu, Canvas::FORMAT, settings);
+    // Assez serré pour que chaque point visible ne puisse pas garder un paquet de détails.
+    let dots = Primitive::Plane { size: Vec2::splat(4.0) }.sample(0.02, [150, 150, 150, 255], 1);
+    let mut model = wall(library::source("roche").unwrap(), true);
+    model.dots = dots;
+    let (_, image) = close_up(&mut renderer, &model);
+    assert!(share(&image, is_background) < 2.0e-4);
+}
+
+#[test]
+fn une_surface_cachee_ne_prend_pas_la_place_des_details() {
+    let Some(gpu) = open() else { return };
+    let mut model = wall("height = 0.01 * noise(p * 6, 3)", true);
+    model.dots = Primitive::Plane { size: Vec2::splat(4.0) }.sample(0.05, [150, 150, 150, 255], 1);
+    let mut renderer = renderer(&gpu);
+    let (mut scene, _) = close_up(&mut renderer, &model);
+    let alone = renderer.stats().detail;
+    let below = Transform::at(dvec3(0.0, -0.2, 0.0));
+    scene.instances.push(Instance::new(scene.instances[0].model, below));
+    let [seen, masked] = [false, true].map(|occlusion| {
+        renderer.settings.occlusion = occlusion;
+        settle(&mut renderer, &scene);
+        renderer.stats().detail - alone
+    });
+    assert!(masked * 3 < seen, "{alone} seule, puis {seen} et {masked} de plus");
+}

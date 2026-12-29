@@ -57,7 +57,7 @@ impl Default for Settings {
             occlusion: true,
             detail: 2.5,
             max_detail: 1 << 20,
-            detail_budget: 1 << 16,
+            detail_budget: 1 << 17,
             smoothing: Smoothing::Temporal,
             shadow_distance: 160.0,
             shadow_size: 2048,

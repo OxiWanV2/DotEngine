@@ -34,6 +34,8 @@ const LIGHT_LEVELS: [f32; 5] = [31.0, 15.0, 7.0, 3.0, 1.0];
 const EMISSION_OCTAVES: f32 = 14.0;
 const CURVATURE_REACH: f32 = 3.0;
 const CURVATURE_NEIGHBOURS: usize = 32;
+/// Au-delà, le bord d'un relief abrupt baverait sur ce qui l'entoure.
+const MAX_STRETCH: f32 = 1.6;
 /// Prises autour du centre d'un point.
 const AROUND: [Vec2; 3] =
     [Vec2::new(1.0, 0.0), Vec2::new(-0.5, 0.866_025_4), Vec2::new(-0.5, -0.866_025_4)];
@@ -181,13 +183,16 @@ fn apply(dot: &Dot, rule: &Rule, random: f32, curvature: f32) -> Surfaced {
     // Un point écarté garde sa place dans la hiérarchie mais ne s'affiche pas.
     let shown = density >= 1.0 || random < density;
     result.color = [red, green, blue, if shown { alpha } else { 0 }];
-    result.size = (dot.size * size).min(MAX_DOT_SIZE);
+    result.size = dot.size * size;
     let mut origin = Origin { curvature, ..Origin::default() };
     if let Some(normal) = normal.filter(|_| rule.relief > 0.0) {
         result.position = (site.position + normal * height).into();
         result = result.with_normal((normal - slope).normalize_or(normal).into());
         origin.height = height / rule.relief;
+        // Vu de face, un point penché ne couvre plus l'écart jusqu'à ses voisins.
+        result.size *= (1.0 + slope.length_squared()).sqrt().min(MAX_STRETCH);
     }
+    result.size = result.size.min(MAX_DOT_SIZE);
     Surfaced { dot: result, light: [roughness, metallic, emission, translucency], origin }
 }
 
