@@ -350,13 +350,13 @@ fn un_poteau_plus_fin_que_les_points_d_appui_arrete_une_caisse() {
 fn un_projectile_ne_traverse_pas_un_mur_fin() {
     let wall = Vec3::new(0.1, 6.0, 6.0);
     for wall in [Shape::cuboid(wall), dotted(wall, 0.3)] {
-        for speed in [30.0, 90.0, 400.0] {
+        for speed in [30.0, 90.0, 300.0, 400.0, 900.0] {
             let mut scene = Scene::on_flat_ground();
             scene.fix(wall.clone(), at(10.0, 3.0, 0.0));
             let body = Body { velocity: Vec3::X * speed, gravity: 0.0, ..Body::default() };
             let id = scene.drop(Shape::Ball { radius: 0.1 }, at(0.0, 1.0, 0.0), body);
             scene.play(1.0);
-            assert!(scene.place(id).position.x < 10.0, "{speed} : {}", scene.place(id).position);
+            assert!(scene.place(id).position.x < 9.9, "{speed} : {}", scene.place(id).position);
         }
     }
 }
