@@ -2,6 +2,8 @@ use glam::Vec3;
 
 /// Points gardés ensemble au bout d'une branche.
 const LEAF: usize = 8;
+/// En dessous, répartir le travail coûte plus cher que de le faire.
+const SHARED: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Split {
@@ -63,7 +65,12 @@ fn split(points: &mut [(Vec3, u32)], splits: &mut [Split]) {
     }
     let (low, high) = points.split_at_mut(middle);
     let (left, right) = below.split_at_mut(below.len() / 2);
-    rayon::join(|| split(low, left), || split(high, right));
+    if low.len() < SHARED {
+        split(low, left);
+        split(high, right);
+    } else {
+        rayon::join(|| split(low, left), || split(high, right));
+    }
 }
 
 impl Search {

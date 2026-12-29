@@ -2,8 +2,9 @@ use std::f32::consts::{PI, TAU};
 
 use dot_format::Dot;
 use glam::{Vec2, Vec3};
+use rayon::prelude::*;
 
-use crate::grid::PoissonSet;
+use crate::grid::{PoissonSet, TiledSet};
 use crate::rng::Rng;
 
 /// Diamètre d'un point, en espacements, pour couvrir une surface sans trou.
@@ -17,6 +18,17 @@ const PASSES: [f32; 2] = [1.0, 0.9];
 const INSET: f32 = 0.89;
 /// Taille du petit point qui remplit chaque coin d'un rectangle, en part des autres.
 const CORNER: f32 = 0.4;
+
+/// Surface, en carrés d'un espacement de côté, à partir de laquelle le travail est réparti.
+const SHARED: f32 = 4096.0;
+/// Candidats examinés ensemble quand le travail est réparti.
+const BATCH: usize = 1 << 18;
+
+/// Endroit d'un candidat : la suite R2 place chacun loin des précédents.
+fn spread(start: Vec2, index: u32) -> Vec2 {
+    let step = |ratio: f64| (f64::from(index) * ratio).fract() as f32;
+    (start + Vec2::new(step(0.754_877_666_246_692_7), step(0.569_840_290_998_053_2))).fract()
+}
 
 /// Répartit des points sur des surfaces en respectant une distance minimale entre eux.
 #[derive(Debug)]
@@ -50,14 +62,9 @@ impl Sampler {
         mut dress: impl FnMut(Vec2, Vec3, Vec3) -> Option<Dot>,
     ) {
         for tightness in PASSES {
-            let wanted = area / (self.spacing * self.spacing) * CANDIDATES + self.rng.unit();
-            let start = Vec2::new(self.rng.unit(), self.rng.unit());
-            for index in 0..wanted.min(4.0e9) as u32 {
-                // Suite R2 : chaque nouveau candidat tombe loin des précédents.
-                let step = |ratio: f64| (f64::from(index) * ratio).fract() as f32;
-                let spot =
-                    start + Vec2::new(step(0.754_877_666_246_692_7), step(0.569_840_290_998_053_2));
-                let spot = spot.fract();
+            let (start, count) = self.plan(area);
+            for index in 0..count {
+                let spot = spread(start, index);
                 let (position, normal) = place(spot);
                 if !self.set.is_free(position, normal, self.spacing * tightness) {
                     continue;
@@ -66,6 +73,35 @@ impl Sampler {
                     self.set.insert(position, normal);
                     self.dots.push(dot);
                 }
+            }
+        }
+    }
+
+    /// Départ et nombre des candidats d'une passe.
+    fn plan(&mut self, area: f32) -> (Vec2, u32) {
+        let wanted = area / (self.spacing * self.spacing) * CANDIDATES + self.rng.unit();
+        (Vec2::new(self.rng.unit(), self.rng.unit()), wanted.min(4.0e9) as u32)
+    }
+
+    /// Comme [`Self::cover`], mais répartie sur tous les cœurs quand la surface est grande.
+    fn cover_wide(
+        &mut self,
+        area: f32,
+        place: impl Fn(Vec2) -> (Vec3, Vec3) + Sync,
+        dress: impl Fn(Vec3, Vec3) -> Dot + Sync,
+    ) {
+        if area < SHARED * self.spacing * self.spacing {
+            return self.cover(area, place, |_, position, normal| Some(dress(position, normal)));
+        }
+        let mut tiles = TiledSet::new(self.spacing, &self.set);
+        for tightness in PASSES {
+            let (start, count) = self.plan(area);
+            for first in (0..count).step_by(BATCH) {
+                let batch = first..count.min(first.saturating_add(BATCH as u32));
+                let places = batch.into_par_iter().map(|index| place(spread(start, index)));
+                let kept = tiles.extend(places.collect(), self.spacing * tightness);
+                self.dots.par_extend(kept.par_iter().map(|(place, normal)| dress(*place, *normal)));
+                kept.into_iter().for_each(|(place, normal)| self.set.insert(place, normal));
             }
         }
     }
@@ -162,7 +198,7 @@ impl Face {
         }
         let place = |spot: Vec2| at((spot * 2.0 - 1.0) * inner);
         let area = 4.0 * inner.x * inner.y;
-        sampler.cover(area, place, |_, spot, _| Some(dress(radius * 2.0, spot)));
+        sampler.cover_wide(area, place, |spot, _| dress(radius * 2.0, spot));
         let far = half - radius * CORNER * INSET;
         for corner in [Vec2::ONE, Vec2::NEG_ONE, Vec2::new(1.0, -1.0), Vec2::new(-1.0, 1.0)] {
             sampler.dots.push(dress(radius * 2.0 * CORNER, at(corner * far).0));
@@ -177,7 +213,6 @@ impl Primitive {
         let dress = |position: Vec3, normal: Vec3| {
             Dot::new(position.into(), spacing * COVER, color).with_normal(normal.into())
         };
-        let dot = |_, position: Vec3, normal: Vec3| Some(dress(position, normal));
         let ring = |turn: f32| {
             let (sin, cos) = (turn * TAU).sin_cos();
             Vec3::new(cos, 0.0, sin)
@@ -188,7 +223,7 @@ impl Primitive {
             let round = |share: f32| (ring(share) * reach + Vec3::Y * y, normal);
             sampler.row(TAU * reach, true, round, dress);
             let place = |spot: Vec2| (ring(spot.x) * reach * spot.y.sqrt() + Vec3::Y * y, normal);
-            sampler.cover(PI * reach * reach, place, dot);
+            sampler.cover_wide(PI * reach * reach, place, dress);
         };
 
         match self {
@@ -223,7 +258,7 @@ impl Primitive {
                     let normal = ring(spot.x) * (1.0 - y * y).max(0.0).sqrt() + Vec3::Y * y;
                     (normal * radius, normal)
                 };
-                sampler.cover(4.0 * PI * radius * radius, place, dot);
+                sampler.cover_wide(4.0 * PI * radius * radius, place, dress);
             }
             Self::Cylinder { radius, height } => {
                 let inner = (height - inset * 2.0).max(0.0);
@@ -233,7 +268,7 @@ impl Primitive {
                 };
                 sampler.row(TAU * radius, true, |turn| at(turn, 0.0), dress);
                 sampler.row(TAU * radius, true, |turn| at(turn, 1.0), dress);
-                sampler.cover(TAU * radius * inner, |spot| at(spot.x, spot.y), dot);
+                sampler.cover_wide(TAU * radius * inner, |spot| at(spot.x, spot.y), dress);
                 disc(&mut sampler, radius, height * 0.5, Vec3::Y);
                 disc(&mut sampler, radius, height * -0.5, Vec3::NEG_Y);
             }
@@ -247,7 +282,7 @@ impl Primitive {
                 };
                 sampler.row(TAU * radius * lowest, true, |turn| at(turn, lowest), dress);
                 let place = |spot: Vec2| at(spot.x, spot.y.sqrt() * lowest);
-                sampler.cover(PI * radius * slant * lowest * lowest, place, dot);
+                sampler.cover_wide(PI * radius * slant * lowest * lowest, place, dress);
                 disc(&mut sampler, radius, height * -0.5, Vec3::NEG_Y);
             }
             Self::Capsule { radius, height } => {
@@ -261,15 +296,15 @@ impl Primitive {
                         ring(spot.x) * (1.0 - rise * rise).max(0.0).sqrt() + Vec3::Y * rise;
                     (normal * radius + Vec3::Y * core, normal)
                 };
-                sampler.cover(TAU * radius * whole, place, dot);
+                sampler.cover_wide(TAU * radius * whole, place, dress);
             }
             Self::Torus { radius, tube } => {
-                let mut rng = Rng::new(seed);
                 let place = |spot: Vec2| {
                     // Le bord extérieur a plus de surface que le bord intérieur : on y tire
                     // proportionnellement plus de points.
                     let mut turn = spot.y;
-                    if rng.unit() * (radius + tube) > radius + tube * (turn * TAU).cos() {
+                    let toss = (spot.x * 4099.0 + spot.y * 2053.0).fract();
+                    if toss * (radius + tube) > radius + tube * (turn * TAU).cos() {
                         turn = 0.5 - turn;
                     }
                     let (sin, cos) = (turn * TAU).sin_cos();
@@ -277,7 +312,7 @@ impl Primitive {
                     let normal = outward * cos + Vec3::Y * sin;
                     (outward * radius + normal * tube, normal)
                 };
-                sampler.cover(TAU * TAU * radius * tube, place, dot);
+                sampler.cover_wide(TAU * TAU * radius * tube, place, dress);
             }
         }
         sampler.into_dots()

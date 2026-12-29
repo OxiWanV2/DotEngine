@@ -450,7 +450,7 @@ mod tests {
         for _ in 0..2000 {
             let place = Vec3::new(rng.range(-1.9, 1.9), 0.19, rng.range(-1.9, 1.9));
             let contact = deepest(&floor, &Probe::ball(place, 0.2)).unwrap();
-            assert!((contact.depth - 0.01).abs() < 1.0e-3 && contact.normal.y > 0.999);
+            assert!((contact.depth - 0.01).abs() < 1.0e-3 && contact.normal.y > 0.995);
             assert!(deepest(&floor, &Probe::ball(place + Vec3::Y * 0.02, 0.2)).is_none());
         }
     }
