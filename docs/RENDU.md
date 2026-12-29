@@ -1,6 +1,6 @@
 # Architecture du rendu
 
-> Document de conception. Rien de ce qui suit n'est encore implémenté : il fixe la cible et l'ordre de construction.
+> Ce document explique comment le moteur fabrique une image, et pourquoi. Trois briques n'existent pas encore, et sont signalées : la profondeur de champ, l'illumination globale et le chargement partiel d'un modèle géant.
 
 ## Sommaire
 
@@ -14,7 +14,6 @@
 - [5. Les environnements](#5-les-environnements)
 - [6. Le mode grille](#6-le-mode-grille)
 - [Ce que le moteur prend en charge](#ce-que-le-moteur-prend-en-charge)
-- [Ordre de construction](#ordre-de-construction)
 - [Points durs](#points-durs)
 - [Références](#références)
 
@@ -56,7 +55,9 @@ Quatre piliers portent l'ensemble :
 | Visible | Plusieurs pixels | La police se lit. C'est la signature visuelle du moteur. |
 | Fondu | Un pixel ou moins | Le point se mêle à ses voisins et forme une surface continue. |
 
-Le passage de l'un à l'autre doit être invisible. En dessous de quelques pixels, toutes les polices se ressemblent : une police se simplifie donc avec la distance, en conservant son opacité moyenne. Sans cette précaution, la luminosité d'une surface changerait quand la caméra recule.
+Le passage de l'un à l'autre est invisible. En dessous de quelques pixels, toutes les polices se ressemblent : une police se simplifie donc avec la distance, en conservant son opacité moyenne. Sans cette précaution, la luminosité d'une surface changerait quand la caméra recule.
+
+Le moteur choisit la taille d'un point pour couvrir l'espace qui le sépare de ses voisins affichés.
 
 Le choix entre points visibles et surface continue appartient au créateur et se règle par matière.
 
@@ -66,6 +67,7 @@ Le choix entre points visibles et surface continue appartient au créateur et se
 
 - **Point posé** : un disque aligné sur la surface. Il la couvre sans trou, même en vue rasante.
 - **Point face caméra** : une pastille toujours tournée vers l'observateur. Elle montre la police sans déformation.
+- **Point debout** : tourné vers l'observateur sans jamais se coucher, pour l'herbe et les feuillages.
 
 ### Trous
 
@@ -97,18 +99,22 @@ Dans chaque nœud, les points sont rangés de façon que n'importe quel début d
 
 ### Culling
 
-Sont écartés avant affichage : les nœuds hors champ, les nœuds masqués par d'autres, les points de dos, et les points plus petits qu'un pixel au-delà du budget.
+Sont écartés avant affichage : les nœuds hors champ, les nœuds masqués par d'autres, et les points de dos. Le tri se fait sur le GPU, à partir de la profondeur de l'image précédente.
 
 ### Rastérisation hybride
 
-- Les petits points sont tracés par un compute shader. Les mesures publiées par Schütz et al. font état d'un gain pouvant atteindre un ordre de grandeur par rapport au rendu de points natif du GPU.
+- Les points de moins de 2,6 pixels sont tracés par un compute shader, dans un tampon où chaque pixel garde en 64 bits la profondeur et le numéro du point le plus proche. Sur une foule de 50 000 objets, le calcul d'une image passe de 14,1 à 7,3 ms. Un GPU sans opérations atomiques sur 64 bits trace tout par la voie classique, avec la même image.
 - Les grands points, ceux dont la police se lit, passent par la rastérisation classique.
 
 ### Compression et chargement
 
 - Les positions sont quantifiées par rapport au nœud qui les contient.
-- La cible est de 8 à 12 octets par point en mémoire.
-- Les nœuds sont chargés en tâche de fond, par ordre de priorité à l'écran.
+- Un point occupe 12 octets en mémoire graphique : position, taille, normale, couleur, matière et police.
+- Un modèle est chargé en entier. Le format range ses points par nœud, ce qui permettra d'en charger une partie seulement : c'est à faire. Les paysages et les mondes en blocs, eux, se fabriquent déjà par morceaux autour de la caméra.
+
+### Budget
+
+Le temps de calcul de chaque image est mesuré sur le GPU. Quand il dépasse le temps visé, l'écart entre les points affichés grandit, jusqu'à trois fois, et leur taille avec lui : la surface reste fermée. Il se resserre dès qu'il reste de la marge.
 
 ### Instanciation
 
@@ -139,7 +145,7 @@ Les ombres sont produites par des cartes de profondeur rendues avec le même mot
 
 ### Illumination globale
 
-Les niveaux grossiers de la hiérarchie servent de cache de lumière : rebonds, éclairage du ciel, points émissifs qui éclairent leurs voisins. Brique exploratoire.
+À faire, sans garantie. L'idée est de se servir des niveaux grossiers de la hiérarchie comme cache de lumière : rebonds, points émissifs qui éclairent leurs voisins.
 
 ### Transparence
 
@@ -147,7 +153,7 @@ La transparence ne repose pas sur un tri des points, trop coûteux à cette éch
 
 ### Post-traitement
 
-Plage dynamique étendue, bloom, brouillard, étalonnage des couleurs. La profondeur de champ agrandit chaque point flou : le flou prend naturellement la forme de la police.
+Plage dynamique étendue, bloom, brouillard, étalonnage des couleurs. La profondeur de champ reste à faire : agrandir chaque point flou donnerait au flou la forme de la police.
 
 ## 4. Les matières
 
@@ -192,7 +198,7 @@ Les créateurs peuvent écrire leurs propres règles. Une règle livrée avec un
 - **Terrain** : généré à la demande à partir d'une carte de hauteur ou d'une fonction, avec des matières par biome.
 - **Dispersion** : herbe, arbres et rochers sont placés par règles de densité, puis instanciés.
 - **Vent** : les points se déplacent dans le shader. Feuillages et herbes s'animent pour un coût négligeable.
-- **Eau, ciel, nuages** : des points comme les autres, avec leurs matières.
+- **Eau et nuages** : des points comme les autres, avec leurs matières. Le ciel, lui, est calculé pour chaque pixel.
 - **Particules** : la même primitive que le reste de la scène, avec une durée de vie. Il n'y a pas de système d'effets séparé.
 - **Transformations** : dissoudre, assembler ou faire éclater un modèle revient à déplacer ses points.
 
@@ -212,29 +218,18 @@ Points libres et points sur grille partagent le même rendu, le même format et 
 | --- | --- |
 | Fabriquer des niveaux de détail | Hiérarchie construite à l'import |
 | Respecter un budget de points | Budget par image ajusté au matériel et à la fluidité visée |
-| Découper un grand monde | Chargement continu, positions relatives à la caméra |
+| Découper un grand monde | Fabrication autour de la caméra, positions relatives à elle |
 | Choisir une résolution de texture | Détail généré à la demande |
 | Trier les objets transparents | Transparence sans tri |
 | Précalculer la lumière | Éclairage entièrement dynamique |
 | Subir les effets fournis | Matières programmables |
 
-## Ordre de construction
-
-1. **Socle** : hiérarchie, niveau de détail continu, culling, banc de test.
-2. **Qualité d'image** : orientation des points, comblement des trous, stabilité temporelle.
-3. **Lumière** : tampons intermédiaires, éclairage par pixel, ombres, post-traitement.
-4. **Matières** : règles, puis amplification à la demande.
-5. **Débit** : rastérisation par compute shader, compression, chargement continu.
-6. **Environnements** : importeurs, terrain, dispersion, illumination globale.
-
-La rastérisation par compute shader arrive tard à dessein : elle accélère un rendu déjà correct, elle ne le rend pas plus beau.
-
 ## Points durs
 
 - **La stabilité temporelle et la qualité de très près.** C'est là que les moteurs de points échouent le plus souvent.
-- **L'amplification à la demande.** C'est la brique à plus forte valeur, et la moins balisée.
+- **Les arêtes.** Un point est rond, une arête est droite : les points longent les bords sans déborder, plus petits là où la surface est étroite.
 - **L'illumination globale.** Elle relève encore de la recherche à cette échelle.
-- **Le Gaussian splatting n'est pas retenu comme base.** Il impose un tri, s'éclaire mal en dynamique et s'édite difficilement. Il reste envisageable comme format d'import.
+- **Le Gaussian splatting n'est pas retenu comme base.** Il impose un tri, s'éclaire mal en dynamique et s'édite difficilement. Une capture de ce type s'importe, sous forme de points doux.
 
 ## Références
 

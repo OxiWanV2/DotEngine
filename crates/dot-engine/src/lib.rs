@@ -60,6 +60,10 @@ pub mod prelude {
 }
 
 #[cfg(doctest)]
+#[doc = include_str!("../../../docs/JEU.md")]
+struct GameGuide;
+
+#[cfg(doctest)]
 #[doc = include_str!("../../../docs/PAYSAGES.md")]
 struct LandscapeGuide;
 

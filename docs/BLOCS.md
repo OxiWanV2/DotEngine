@@ -96,7 +96,6 @@ let window = Kind::cube(
      density = step(1.5, side.x + side.y + side.z)",
 )
 .glassy();
-# let _ = (slab, window);
 ```
 
 Sur une face, un des trois côtés est toujours au bord de la case. Le bord de la face commence donc là où deux le sont, ce que ces règles comptent.
@@ -158,7 +157,6 @@ let hero = Object {
     walker: Some(Walker { stair: 1.05, ..Walker::default() }),
     ..Object::default()
 };
-# let _ = hero;
 ```
 
 L'eau n'arrête personne et ne coule pas. La démo montre comment nager et comment teinter la vue sous la surface.

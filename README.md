@@ -5,23 +5,31 @@
 **Le moteur de jeu 2D et 3D où tout est fait de points.**
 
 ![Statut : Early Access](https://img.shields.io/badge/statut-Early%20Access-orange)
-![Phase : cadrage](https://img.shields.io/badge/phase-cadrage-lightgrey)
+[![Vérifications](https://github.com/OxiWanV2/DotEngine/actions/workflows/verifications.yml/badge.svg)](https://github.com/OxiWanV2/DotEngine/actions/workflows/verifications.yml)
+![Rust 1.95 ou plus](https://img.shields.io/badge/Rust-1.95%2B-lightgrey)
 ![Licence : MIT](https://img.shields.io/badge/licence-MIT-blue)
 ![Contributions bienvenues](https://img.shields.io/badge/contributions-bienvenues-brightgreen)
 
 [Présentation](#présentation) ·
+[Démarrer](#démarrer) ·
 [Le rendu](#le-rendu) ·
 [Les matières](#les-matières) ·
 [Fonctionnalités](#fonctionnalités) ·
-[État du projet](#état-du-projet) ·
-[Feuille de route](#feuille-de-route) ·
+[Performances](#performances) ·
+[Documentation](#documentation) ·
 [FAQ](#faq) ·
 [Contribuer](#contribuer)
+
+![Une vallée : lac, forêt et montagnes enneigées, entièrement en points](docs/images/vallee.jpg)
+
+| Physique et matières | Monde en blocs | Jeu en 2D |
+| --- | --- | --- |
+| ![Une cour pavée, des caisses et des dominos](docs/images/cour.jpg) | ![Une maison de bois au bout d'un ponton](docs/images/blocs.jpg) | ![Un jeu de plateforme de nuit](docs/images/luciole.jpg) |
 
 </div>
 
 > [!WARNING]
-> DotEngine est en **Early Access**, en phase de cadrage. Il n'existe pas encore de version utilisable. L'API et le format de fichier peuvent changer sans préavis.
+> DotEngine est en **Early Access**. Le moteur, l'éditeur et les démos fonctionnent, mais l'API et le format de fichier peuvent encore changer sans préavis.
 
 ## Présentation
 
@@ -52,6 +60,43 @@ flowchart LR
 - **L'éditeur de modèles**, dans l'esprit de Blockbench, sert à concevoir les modèles point par point.
 - **Le format de fichier** est commun aux deux : ce que l'éditeur enregistre, le moteur le charge tel quel. Aucun export, aucune conversion.
 
+## Démarrer
+
+Aucune version n'est encore publiée : tout se compile depuis les sources, avec [Rust](https://rustup.rs) 1.95 ou plus récent et une carte graphique compatible Vulkan, Direct3D 12 ou Metal.
+
+Sous Linux, il faut aussi les en-têtes d'ALSA et d'udev :
+
+```sh
+sudo apt install libasound2-dev libudev-dev pkg-config        # Debian, Ubuntu
+sudo dnf install alsa-lib-devel systemd-devel pkgconf         # Fedora
+```
+
+Puis :
+
+```sh
+git clone https://github.com/OxiWanV2/DotEngine
+cd DotEngine
+cargo run --release -p dot-engine --example cour
+```
+
+| Démo | Ce qu'elle montre | Option |
+| --- | --- | --- |
+| Cour | Vue à la première personne, caisses à lancer, dominos, matières en relief | `--example cour` |
+| Vallée | Paysage sans bords, forêt, lac, vent, jour et nuit | `--example vallee` |
+| Blocs | Monde en blocs à creuser et à bâtir, sauvegardé d'une partie à l'autre | `--example blocs` |
+| Luciole | Jeu de plateforme en 2D, complet du début à la fin | `--example luciole` |
+
+L'éditeur et l'outil en ligne de commande :
+
+```sh
+cargo run --release -p dot-editor
+cargo run --release -p dot-cli -- help
+```
+
+![L'éditeur de modèles, avec un arbre ouvert](docs/images/editeur.jpg)
+
+Pour écrire son propre jeu, le guide [Créer un jeu](docs/JEU.md) part d'un premier programme de soixante-dix lignes.
+
 ## Pourquoi des points
 
 Un moteur classique fait vivre plusieurs mondes en parallèle : maillages, UV, textures, matériaux, niveaux de détail. DotEngine fait le pari inverse : une seule primitive, optimisée à fond.
@@ -69,7 +114,7 @@ Ce choix donne aussi une identité visuelle immédiatement reconnaissable : un j
 
 ## Le rendu
 
-L'objectif est d'afficher des environnements vastes et beaux sans que la personne qui les crée ait à se soucier de la technique. Le rendu repose sur quatre piliers.
+Le moteur affiche des environnements vastes sans que la personne qui les crée ait à se soucier de la technique. Le rendu repose sur quatre piliers.
 
 | Pilier | Ce qu'il apporte |
 | --- | --- |
@@ -98,7 +143,7 @@ Dans DotEngine, une « texture » n'est pas une image. C'est une **matière** : 
 
 Près de la caméra, le moteur génère les points de détail à partir de la règle. Au loin, il ne garde que l'essentiel. Une matière n'a donc ni résolution ni limite de zoom, et elle pèse quelques octets au lieu de plusieurs mégaoctets d'image.
 
-Les matières se peignent dans l'éditeur ou s'appliquent par règle. Les modèles existants ne sont pas perdus : des importeurs convertiront maillages texturés, images, nuages de points et cartes de hauteur.
+Les matières se peignent dans l'éditeur ou s'appliquent par règle, écrite en quelques lignes : voir [Écrire une matière](docs/MATIERES.md). Seize sont fournies. Les modèles existants ne sont pas perdus : des importeurs convertissent maillages texturés, images, nuages de points et cartes de hauteur.
 
 ## Mode grille
 
@@ -114,7 +159,7 @@ Un voxel n'est qu'un point contraint : posé sur une grille, de taille fixe, ave
 | --- | --- |
 | Fabriquer des niveaux de détail | La hiérarchie est construite à l'import |
 | Respecter un budget de points | Le budget par image s'ajuste au matériel et à la fluidité visée |
-| Découper un grand monde | Le chargement se fait en continu, en tâche de fond |
+| Découper un grand monde | Paysages et blocs se fabriquent autour de la caméra, en tâche de fond |
 | Choisir une résolution de texture | Le détail est généré à la demande |
 | Trier les objets transparents | La transparence ne dépend pas de l'ordre d'affichage |
 | Précalculer la lumière | L'éclairage est entièrement dynamique |
@@ -124,7 +169,7 @@ Un voxel n'est qu'un point contraint : posé sur une grille, de taille fixe, ave
 
 - **Tout est point.** Une fonctionnalité qui demande une autre primitive de rendu sort du périmètre.
 - **Aucune contrainte technique pour le créateur.** Ce qui peut être automatisé l'est : niveaux de détail, budget, chargement, comblement des trous.
-- **La performance se mesure.** L'objectif est d'afficher de très grandes quantités de points avec des performances comparables à celles de Godot. Chaque annonce de performance sera accompagnée d'un banc de test reproductible.
+- **La performance se mesure.** L'objectif est d'afficher de très grandes quantités de points avec des performances comparables à celles de Godot. Chaque annonce s'accompagne d'une mesure que chacun peut refaire.
 - **La sécurité prime.** Un fichier de modèle est une entrée non fiable : il est validé avant d'être utilisé. Entre une solution rapide et une solution sûre, on choisit la sûre.
 - **Un seul format.** L'éditeur et le moteur lisent et écrivent le même fichier.
 
@@ -135,37 +180,53 @@ Un voxel n'est qu'un point contraint : posé sur une grille, de taille fixe, ave
 
 ## Fonctionnalités
 
-Rien n'est encore livré. Le tableau donne le périmètre visé pour la sortie d'Early Access.
-
 | Domaine | Fonctionnalité | État |
 | --- | --- | --- |
-| Image | Points posés sur la surface ou face à la caméra | Prévu |
-| Image | Comblement des trous, stabilité d'une image à l'autre | Prévu |
-| Échelle | Hiérarchie de points, niveau de détail continu, culling | Prévu |
-| Échelle | Compression, chargement en continu, instanciation | Prévu |
-| Lumière | Éclairage par pixel, ombres, occlusion ambiante | Prévu |
-| Lumière | Transparence sans tri, post-traitement | Prévu |
+| Image | Points posés sur la surface, debout ou face à la caméra | Disponible |
+| Image | Comblement des trous, stabilité d'une image à l'autre | Disponible |
+| Échelle | Hiérarchie de points, niveau de détail continu, culling | Disponible |
+| Échelle | 12 octets par point en mémoire, instanciation, budget automatique | Disponible |
+| Échelle | Chargement morceau par morceau d'un seul modèle géant | Prévu |
+| Lumière | Éclairage par pixel, ombres, occlusion ambiante, lampes, nuit | Disponible |
+| Lumière | Transparence sans tri, halo, brouillard, étalonnage | Disponible |
+| Lumière | Profondeur de champ | Prévu |
 | Lumière | Illumination globale par points | Exploratoire |
-| Matières | Règles de répartition, de variation, de relief et de couches | Prévu |
-| Matières | Détail généré à la demande | Exploratoire |
-| Monde | Terrain, végétation, vent, eau, particules | Prévu |
-| Monde | Mode grille pour les jeux voxel | Prévu |
-| Format | Format de modèle unique, versionné, validé à la lecture | En cadrage |
-| Éditeur | Placer, peindre, effacer et grouper des points | Prévu |
-| Éditeur | Peindre des matières | Prévu |
-| Import | Maillages texturés, images, nuages de points, cartes de hauteur, voxels | Prévu |
-| Runtime | Scène, caméra, entrées, boucle de jeu | Prévu |
-| Runtime | Animation, collisions, audio | Prévu |
+| Matières | Règles de répartition, de variation, de relief et de couches | Disponible |
+| Matières | Détail généré à la demande, de près | Disponible |
+| Monde | Terrain sans bords, végétation, vent, eau, nuages, particules | Disponible |
+| Monde | Mode grille : monde en blocs, à creuser et à bâtir | Disponible |
+| Format | Format de modèle unique, versionné, validé à la lecture | Disponible |
+| Éditeur | Placer, sculpter, peindre, effacer et grouper des points | Disponible |
+| Éditeur | Matières et animations | Disponible |
+| Import | glTF, OBJ, PLY, XYZ, VOX, images, cartes de hauteur | Disponible |
+| Runtime | Scène, caméra, clavier, souris, manette, interface | Disponible |
+| Runtime | Animation, collisions, corps solides, personnages | Disponible |
+| Runtime | Son dans l'espace, écho, bruitages fabriqués | Disponible |
 
-« Exploratoire » désigne une brique dont la faisabilité reste à démontrer par un prototype.
+« Disponible » veut dire présent et testé, pas figé. « Exploratoire » désigne une brique dont la faisabilité reste à démontrer par un prototype.
+
+## Performances
+
+Une foule d'objets de 750 000 points chacun, posés sur un sol, avec l'éclairage complet, les ombres et le lissage, en 1920 x 1080 sur une GeForce RTX 3070 Ti :
+
+| Objets | Points en scène | Points affichés | Calcul GPU | Images par seconde |
+| --- | --- | --- | --- | --- |
+| 100 | 75 millions | 1,1 million | 3,4 ms | 204 |
+| 1 000 | 751 millions | 2,6 millions | 4,7 ms | 150 |
+| 10 000 | 7,5 milliards | 4,5 millions | 6,2 ms | 115 |
+| 50 000 | 37,5 milliards | 6,0 millions | 7,1 ms | 90 |
+
+Les objets partagent les points de trois modèles : c'est l'usage normal d'une forêt ou d'une ville. La mesure se refait sur toute machine avec `cargo run --release -p dot-cli -- bench`.
+
+Aucune comparaison chiffrée avec Godot n'a encore été faite.
 
 ## État du projet
 
 | | |
 | --- | --- |
 | Statut | Early Access |
-| Phase en cours | Cadrage : choix techniques et spécification du format |
-| Dernière version | Aucune |
+| Version en cours | `0.1.0-ea.1`, pas encore publiée |
+| Systèmes | Linux, où tout est essayé. Windows et macOS : le code compile, il reste à l'éprouver. |
 | Stabilité de l'API | Aucune garantie avant la version 1.0 |
 | Stabilité du format | Aucune garantie avant la version 1.0 |
 
@@ -175,27 +236,20 @@ Pendant l'Early Access :
 - une mise à jour peut casser la compatibilité, y compris celle des fichiers de modèles ;
 - chaque changement visible est consigné dans le [journal des modifications](CHANGELOG.md).
 
-## Démarrer
+## Documentation
 
-Il n'y a pas encore de version à télécharger ni de code à compiler. En attendant :
+| Guide | Contenu |
+| --- | --- |
+| [Créer un jeu](docs/JEU.md) | Premier programme, objets, physique, son, 2D |
+| [Créer un paysage](docs/PAYSAGES.md) | Relief, herbe, arbres, eau, vent, ciel |
+| [Créer un monde en blocs](docs/BLOCS.md) | Sortes de blocs, générateur, sauvegarde |
+| [Écrire une matière](docs/MATIERES.md) | Le langage des règles et les matières fournies |
+| [L'éditeur](docs/EDITEUR.md) | Outils, groupes, animations |
+| [L'outil en ligne de commande](docs/OUTIL.md) | Convertir, inspecter, montrer, mesurer |
+| [Le format DOTM](docs/FORMAT.md) | Structure du fichier et règles de lecture |
+| [Architecture du rendu](docs/RENDU.md) | Comment une image est fabriquée |
 
-1. suivez le dépôt (**Watch** puis **Releases only**) pour être prévenu de la première version ;
-2. lisez l'[architecture du rendu](docs/RENDU.md) et la [feuille de route](ROADMAP.md) ;
-3. proposez vos idées ou vos besoins dans les issues : c'est pendant le cadrage qu'elles pèsent le plus.
-
-## Feuille de route
-
-Après le cadrage, le développement avance sur trois axes en parallèle : le rendu, la création et le runtime.
-
-| Étape | Contenu | État |
-| --- | --- | --- |
-| Cadrage | Choix techniques, spécification du format, prototype de rendu | En cours |
-| Axe rendu | Socle, qualité d'image, lumière, matières, débit, environnements | À venir |
-| Axe création | Format v1, outil en ligne de commande, éditeur, importeurs | À venir |
-| Axe runtime | Scène, entrées, animation, collisions, audio | À venir |
-| Version 1.0 | API et format de fichier stables, sortie d'Early Access | À venir |
-
-Le détail se trouve dans [ROADMAP.md](ROADMAP.md).
+Ce qui reste à faire est dans la [feuille de route](ROADMAP.md).
 
 ## FAQ
 
@@ -223,7 +277,7 @@ Oui. Le mode grille traite le voxel comme un point posé sur une grille, avec un
 <details>
 <summary><strong>Puis-je réutiliser mes modèles 3D existants ?</strong></summary>
 
-C'est prévu. Des importeurs convertiront les maillages texturés, les images, les nuages de points, les cartes de hauteur et les modèles voxel en points.
+Oui. `dotengine convert maison.glb` les transforme en points, avec leurs textures, leurs pièces et leurs animations. Sont lus : glTF, GLB, OBJ, PLY, XYZ, VOX, PNG et JPEG. Voir [L'outil en ligne de commande](docs/OUTIL.md).
 
 </details>
 
@@ -237,20 +291,20 @@ Godot est un excellent moteur généraliste, construit autour du triangle. DotEn
 <details>
 <summary><strong>Peut-on faire un jeu avec DotEngine aujourd'hui ?</strong></summary>
 
-Non. Le projet est en phase de cadrage et aucune version n'est publiée.
+Oui, pour essayer : la démo Luciole est un jeu de plateforme complet, et le guide [Créer un jeu](docs/JEU.md) montre comment commencer. Attendez-vous à devoir reprendre votre code d'une version à l'autre.
 
 </details>
 
 <details>
 <summary><strong>Quelles plateformes seront prises en charge ?</strong></summary>
 
-Les plateformes visées seront fixées pendant la phase de cadrage, en même temps que le langage et l'API graphique.
+Linux, Windows et macOS, sur PC. Le développement et les essais se font sous Linux ; ailleurs, le code compile mais personne ne l'a encore éprouvé. Les retours sont les bienvenus.
 
 </details>
 
 ## Contribuer
 
-Les contributions sont les bienvenues, y compris sans écrire de code : idées, retours, relectures de l'architecture et de la feuille de route.
+Les contributions sont les bienvenues, y compris sans écrire de code : idées, retours, essais sur d'autres machines.
 
 - Lisez [CONTRIBUTING.md](CONTRIBUTING.md) avant de proposer un changement.
 - Ouvrez une issue avant tout travail important, pour valider la direction.
