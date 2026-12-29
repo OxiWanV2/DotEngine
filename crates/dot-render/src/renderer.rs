@@ -5,6 +5,7 @@ use glam::{DVec3, Vec2};
 use crate::environment::Ambiance;
 use crate::gpu::{Gpu, Result};
 use crate::library::{Library, Prepared};
+use crate::openness::Openness;
 use crate::overlay::Overlay;
 use crate::post::Post;
 use crate::profile::{Profiler, Recorder, attach};
@@ -190,6 +191,12 @@ impl Renderer {
         self.library.get(model).map_or(0, |entry| entry.dot_count)
     }
 
+    /// Assombrit les endroits d'où l'on voit mal le ciel, ou n'en tient plus compte. La boîte reste
+    /// en place jusqu'à la suivante.
+    pub fn set_openness(&mut self, openness: Option<&Openness>) -> Result<()> {
+        self.ambiance.openness.set(&self.gpu, openness)
+    }
+
     pub fn remove_model(&mut self, model: ModelId) {
         self.library.remove(model);
     }
@@ -258,7 +265,7 @@ impl Renderer {
         let distance = self.settings.shadow_distance;
         self.shadows.plan(&gpu, &self.raster, &self.library, scene, now.size, distance);
         let cascades = self.shadows.uniforms(eye);
-        self.ambiance.update(&gpu, &scene.environment, &scene.lamps, eye, cascades);
+        self.ambiance.update(&gpu, &scene.environment, &scene.lamps, eye, &view, cascades);
 
         let mut recorder = Recorder::new(&gpu, &mut self.profiler);
         self.shadows.draw(&mut recorder, &self.raster, &self.library, &targets.pyramid.blank);

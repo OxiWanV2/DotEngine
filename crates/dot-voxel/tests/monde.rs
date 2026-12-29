@@ -352,3 +352,54 @@ fn un_generateur_qui_se_trompe_ne_casse_rien() {
     assert_eq!(shown(&volume, IVec3::ZERO).len(), 1);
     assert_eq!(volume.get(IVec3::new(0, -1, 0)), AIR);
 }
+
+#[test]
+fn le_jour_entre_par_les_ouvertures_sans_traverser_les_murs() {
+    let volume = empty();
+    // Une pièce fermée de cinq cases de côté, murs compris.
+    let shell = |cell: IVec3| cell.max_element() == 4 || cell.min_element() == 0;
+    let cells = (0..125).map(|index| IVec3::new(index % 5, index / 5 % 5, index / 25));
+    for cell in cells.filter(|cell| shell(*cell)) {
+        assert!(volume.set(cell, STONE));
+    }
+    let (low, size) = (IVec3::splat(-6), IVec3::splat(17));
+    let middle = IVec3::splat(2);
+    let closed = volume.openness(low, size);
+    assert_eq!(closed.values.len(), 17 * 17 * 17);
+    assert_eq!((closed.get(middle), closed.get(IVec3::new(-2, 2, 2))), (0, 255));
+    assert_eq!(closed.get(IVec3::new(0, 2, 2)), 0, "un mur ne prend rien au dehors");
+    assert_eq!(closed.get(IVec3::splat(1000)), 255, "hors de la boîte, le ciel est ouvert");
+
+    volume.set(IVec3::new(0, 1, 2), AIR);
+    let open = volume.openness(low, size);
+    let along: Vec<u8> = (0..4).map(|x| open.get(IVec3::new(x, 1, 2))).collect();
+    assert!(along.is_sorted_by(|a, b| a > b) && along[3] > 60, "le jour baisse : {along:?}");
+    assert!(open.get(IVec3::new(3, 3, 3)) > 30, "il atteint les coins");
+
+    volume.set(IVec3::new(0, 1, 2), GLASS);
+    assert_eq!(volume.openness(low, size).get(middle), open.get(middle), "le verre laisse passer");
+    volume.set(IVec3::new(2, 4, 2), LEAVES);
+    let under = volume.openness(low, size).get(IVec3::new(2, 3, 2));
+    assert!((180..255).contains(&under), "un feuillage retient un peu de jour : {under}");
+}
+
+#[test]
+fn l_ouverture_ne_depend_pas_du_cadrage() {
+    let volume = world();
+    let whole = volume.openness(IVec3::new(-40, -40, -40), IVec3::splat(80));
+    let part = volume.openness(IVec3::new(-20, -30, -25), IVec3::new(41, 60, 50));
+    // À plus de 26 pas du bord, rien de ce qui est dehors ne compte.
+    for x in -5..5 {
+        for y in -25..25 {
+            for z in -5..5 {
+                let cell = IVec3::new(x, y, z);
+                assert_eq!(part.get(cell), whole.get(cell), "{cell}");
+            }
+        }
+    }
+    let dark = whole.values.iter().filter(|value| **value == 0).count();
+    assert!(dark > 0 && dark < whole.values.len());
+    let far = IVec3::splat(i32::MAX);
+    assert!(volume.openness(far, IVec3::ONE).values.len() == 1);
+    assert!(volume.openness(IVec3::ZERO, IVec3::new(4, -3, 4)).values.is_empty());
+}

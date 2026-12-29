@@ -53,10 +53,10 @@ fn background(direction: vec3f) -> vec3f {
 }
 
 // Reflet de ce qui entoure la surface : l'image si elle le montre, sinon le ciel.
-fn reflect_around(skin: Skin, eye: vec3f, open: f32, p: vec3f, noise: f32) -> vec3f {
+fn reflect_around(skin: Skin, eye: vec3f, open: f32, sky: f32, p: vec3f, noise: f32) -> vec3f {
     let direction = reflect(-eye, skin.normal);
     let gain = sky_gain(skin, eye, direction, open);
-    var around = sky_at(direction, skin.roughness * 6.0);
+    var around = sky_at(direction, skin.roughness * 6.0) * sky;
     if skin.roughness < MIRROR_ROUGHEST && direction.y > -0.9 {
         let found = mirrored(p, direction, noise);
         let trust = found.a * smoothstep(MIRROR_ROUGHEST, MIRROR_ROUGHEST * 0.6, skin.roughness);
@@ -76,7 +76,7 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
         if (ambiance.flags & PLAIN_SKY) != 0u {
             return vec4f(sky, 1.0);
         }
-        return vec4f(add_fog(sky, ray, 1.0e6), 1.0);
+        return vec4f(add_fog(sky, ray, 1.0e6, 1.0), 1.0);
     }
 
     let source = source_pixel(pixel);
@@ -88,7 +88,8 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let away = select(length(p), 0.0, flat_view);
     if packed.w > 0.1 && packed.w < 0.5 {
         let shown = select(albedo, untone(albedo), (grade.flags & GRADE_TONE) != 0u);
-        return vec4f(add_fog(shown / grade.exposure + emission, ray, away), 1.0);
+        let sky = openness_at(p, -ray);
+        return vec4f(add_fog(shown / grade.exposure + emission, ray, away, sky), 1.0);
     }
 
     let along = dot(p, view.forward.xyz);
@@ -98,6 +99,9 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     var color = emission;
     if packed.w > 0.5 {
         skin.normal = normalize(packed.xyz * 2.0 - 1.0);
+    }
+    let sky = openness_at(p, skin.normal);
+    if packed.w > 0.5 {
         if packed.w < 0.8 {
             let force = surface.y * surface.y;
             skin.metallic = 0.0;
@@ -110,16 +114,14 @@ fn main(@builtin(position) position: vec4f) -> @location(0) vec4f {
         let bounced = max(vec3f(open), ((open * (2.0404 * albedo - 0.3324) - 4.7951 * albedo + 0.6417) * open + 2.7552 * albedo + 0.6903) * open);
         let through = ambient_at(-skin.normal) * skin.translucency * 0.5;
         let soft = ambient_at(skin.normal) * (1.0 - 0.5 * skin.translucency) + through;
-        color += albedo * (1.0 - skin.metallic) * soft * bounced;
-        color += reflect_around(skin, eye, open, p, frame_noise(position.xy));
+        color += albedo * (1.0 - skin.metallic) * soft * sky * bounced;
+        color += reflect_around(skin, eye, open, sky, p, frame_noise(position.xy));
     } else {
         let relief = depth_relief(pixel, along);
         let sun = sun_visibility(p, eye, position.xy);
         let around = 0.5 * (ambient_at(vec3f(0.0, 1.0, 0.0)) + ambient_at(eye));
-        color += albedo * relief * (around + ambiance.sun_color.rgb * sun * 0.45);
+        color += albedo * relief * (around * sky + ambiance.sun_color.rgb * sun * 0.45);
     }
-    for (var i = 0u; i < ambiance.lamps; i++) {
-        color += lamp_light(lamps[i], p, skin, eye);
-    }
-    return vec4f(add_fog(color, ray, away), 1.0);
+    color += light_of_lamps(vec2u(position.xy), along, p, skin, eye);
+    return vec4f(add_fog(color, ray, away, sky), 1.0);
 }
