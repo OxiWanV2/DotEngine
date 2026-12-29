@@ -256,6 +256,12 @@ impl Reader<'_> {
                 _ => {}
             }
         }
+        // Certains logiciels écrivent une couleur nulle à côté d'une image qui la remplace.
+        for skin in &mut self.scene.skins {
+            if skin.color_map.is_some() && skin.color.truncate() == Vec3::ZERO {
+                skin.color = Vec3::ONE.extend(skin.color.w);
+            }
+        }
         Ok(())
     }
 
