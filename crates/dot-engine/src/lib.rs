@@ -62,3 +62,7 @@ pub mod prelude {
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/PAYSAGES.md")]
 struct LandscapeGuide;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/BLOCS.md")]
+struct VoxelGuide;
