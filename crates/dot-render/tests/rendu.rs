@@ -4,8 +4,8 @@ mod commun;
 
 use dot_core::voxel::voxel_model;
 use dot_core::{Primitive, Transform};
-use dot_format::{Dot, Material, Shape};
-use dot_render::{Camera, Canvas, FreeDot, Grade, Instance, Mark, Scene, Smoothing};
+use dot_format::{CustomShape, Dot, FIRST_CUSTOM_SHAPE, Material, Shape};
+use dot_render::{Camera, Canvas, Environment, FreeDot, Grade, Instance, Mark, Scene, Smoothing};
 use glam::{DVec3, IVec3, Vec2, Vec3};
 
 use commun::{GREEN, HEIGHT, WIDTH, is_green, open, renderer, share, shoot, unlit};
@@ -275,4 +275,27 @@ fn l_interface_recouvre_l_image_a_ses_pixels_exacts() {
     assert!(is_green(image.pixel(138, 40)) && image.pixel(150, 40)[1] < 5);
     assert!(is_green(image.pixel(250, 45)) && is_green(image.pixel(236, 72)));
     assert!(image.pixel(236, 45)[1] < 5);
+}
+
+#[test]
+fn une_police_commune_a_des_centaines_de_modeles_ne_manque_a_aucun() {
+    let Some(gpu) = open() else { return };
+    let mut renderer = renderer(&gpu);
+    let half = (0..64 * 64).map(|index| if index % 64 < 32 { 255 } else { 0 }).collect();
+    let mut model =
+        unlit(vec![Dot { shape: FIRST_CUSTOM_SHAPE, ..Dot::new([0.0; 3], 2.0, GREEN) }]);
+    model.shapes.push(CustomShape { name: "moitié".into(), field: half });
+    let ids: Vec<_> = (0..300).map(|_| renderer.add_model(&model).unwrap()).collect();
+    ids[..299].iter().for_each(|id| renderer.remove_model(*id));
+
+    let scene = Scene {
+        camera: Camera::flat(Vec2::ZERO, 3.0),
+        instances: vec![Instance::new(ids[299], Transform::IDENTITY)],
+        environment: Environment::plain(Vec3::ZERO),
+        ..Scene::default()
+    };
+    let image = shoot(&mut renderer, &scene, 2);
+    let (left, right) =
+        (image.pixel(WIDTH / 2 - 40, HEIGHT / 2), image.pixel(WIDTH / 2 + 40, HEIGHT / 2));
+    assert!(is_green(left) && !is_green(right), "{left:?} à gauche, {right:?} à droite");
 }

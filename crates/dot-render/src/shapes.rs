@@ -8,13 +8,22 @@ use crate::gpu::Gpu;
 const LAYERS: u32 = 256;
 const CONTOUR: u8 = 128;
 
-/// Champs de distance de toutes les polices, intégrées puis propres aux modèles.
+/// Champs de distance de toutes les polices, intégrées puis propres aux modèles. Les modèles qui
+/// ont une police en commun la partagent.
 #[derive(Debug)]
 pub(crate) struct ShapeAtlas {
     texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     extents: Vec<f32>,
     free: Vec<u32>,
+    known: Vec<Known>,
+}
+
+#[derive(Debug)]
+struct Known {
+    layer: u32,
+    field: Vec<u8>,
+    uses: u32,
 }
 
 impl ShapeAtlas {
@@ -34,8 +43,13 @@ impl ShapeAtlas {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let mut atlas =
-            Self { texture, view, extents: vec![1.0; LAYERS as usize], free: Vec::new() };
+        let mut atlas = Self {
+            texture,
+            view,
+            extents: vec![1.0; LAYERS as usize],
+            free: Vec::new(),
+            known: Vec::new(),
+        };
         for shape in Shape::ALL {
             atlas.write(gpu, shape.id().into(), &field(|p| distance(shape, p)));
         }
@@ -44,13 +58,25 @@ impl ShapeAtlas {
     }
 
     pub fn add(&mut self, gpu: &Gpu, field: &[u8]) -> Option<u32> {
+        if let Some(known) = self.known.iter_mut().find(|known| known.field == field) {
+            known.uses += 1;
+            return Some(known.layer);
+        }
         let layer = self.free.pop()?;
         self.write(gpu, layer, field);
+        self.known.push(Known { layer, field: field.to_vec(), uses: 1 });
         Some(layer)
     }
 
     pub fn release(&mut self, layer: u32) {
-        self.free.push(layer);
+        let Some(place) = self.known.iter().position(|known| known.layer == layer) else {
+            return;
+        };
+        self.known[place].uses -= 1;
+        if self.known[place].uses == 0 {
+            self.known.swap_remove(place);
+            self.free.push(layer);
+        }
     }
 
     /// Rayon du disque de même surface, en rayons du point.
