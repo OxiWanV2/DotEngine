@@ -494,8 +494,13 @@ fn guard(space: &Space, entry: &Entry, collider: &Collider, centre: DVec3, shift
         return shift;
     }
     let filter = Filter { layers: collider.layers, ignored: Some(entry.id), ..Filter::default() };
-    match space.raycast(centre, shift, length + core * 0.5, &filter) {
-        Some(hit) => shift * ((hit.distance - core * 0.5) / length).clamp(0.0, 1.0),
-        None => shift,
-    }
+    let Some(hit) = space.raycast(centre, shift, length + core * 0.5, &filter) else {
+        return shift;
+    };
+    // Arrêté juste avant de toucher, le corps est retenu par un contact ferme. Déjà enfoncé, il
+    // pourrait finir de l'autre côté d'une paroi fine.
+    let slant = (-shift.dot(hit.normal) / length).max(1.0e-3);
+    let before = (hit.distance * slant - core * 1.01) / slant;
+    let reach = if before > 0.0 { before } else { hit.distance - core * 0.5 };
+    shift * (reach / length).clamp(0.0, 1.0)
 }
